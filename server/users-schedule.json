@@ -1,0 +1,128 @@
+{
+  "user_1795581388432": {
+    "uid": "user_1795581388432",
+    "chatId": "1845751470",
+    "name": "cad@gmail.com",
+    "mealTimes": {
+      "Breakfast": "08:00",
+      "Lunch": "12:43",
+      "Snack": "16:00",
+      "Dinner": "19:30"
+    },
+    "registeredAt": "2026-11-25T04:39:15.853Z"
+  },
+  "user_1795581028420": {
+    "uid": "user_1795581028420",
+    "chatId": "7508393421",
+    "name": "Adelin Sabrina",
+    "mealTimes": {
+      "Breakfast": "00:24",
+      "Lunch": "12:44",
+      "Snack": "16:00",
+      "Dinner": "19:30"
+    },
+    "todayMeals": {
+      "Breakfast": {
+        "name": "Telur Dadar Bayam & Cendawan Tempatan + Kopi O Kosong",
+        "calories": 366,
+        "protein": 24.4
+      },
+      "Lunch": {
+        "name": "Tauhu & Tempe Bakar Berempah dengan Nasi Beras Perang & Kangkung Tumis Air",
+        "calories": 671,
+        "protein": 36.6
+      },
+      "Dinner": {
+        "name": "Asam Pedas Ikan Tenggiri (Kurang Minyak) dengan Bendi & Nasi Beras Perang",
+        "calories": 709,
+        "protein": 47.3
+      },
+      "Snack": {
+        "name": "Pisang Nipah Rebus (2 biji) + Teh Tarik Kurang Manis",
+        "calories": 366,
+        "protein": 8.8
+      }
+    },
+    "registeredAt": "2026-11-30T16:33:32.806Z"
+  },
+  "user_1795583366887": {
+    "uid": "user_1795583366887",
+    "chatId": "454092595",
+    "name": "ikram mohami",
+    "mealTimes": {
+      "Breakfast": "08:00",
+      "Dinner": "19:30",
+      "Lunch": "12:37",
+      "Snack": "16:00"
+    },
+    "todayMeals": {
+      "Breakfast": {
+        "name": "Ikan Siakap Stim Limau & Halia",
+        "calories": 390,
+        "protein": 54
+      },
+      "Lunch": {
+        "name": "Ulam-Ulaman Kampung (Ulam Raja, Timun & Kacang Botol)",
+        "calories": 64,
+        "protein": 4.2
+      },
+      "Dinner": {
+        "name": "Sayur Sawi Jepun & Taugeh Tumis Halia",
+        "calories": 96,
+        "protein": 6.8
+      },
+      "Snack": {
+        "name": "Daging Masak Black Pepper (Kurang Minyak)",
+        "calories": 470,
+        "protein": 54
+      }
+    },
+    "registeredAt": "2026-12-18T11:33:40.764Z"
+  },
+  "user_1795585499290": {
+    "uid": "user_1795585499290",
+    "chatId": "6837146476",
+    "name": "Nadzran Azri",
+    "mealTimes": {
+      "Breakfast": "08:00",
+      "Lunch": "13:50",
+      "Snack": "16:00",
+      "Dinner": "19:30"
+    },
+    "registeredAt": "2026-11-25T05:46:58.161Z"
+  },
+  "user_1795590882231": {
+    "uid": "user_1795590882231",
+    "chatId": "5901796085",
+    "name": "amirul",
+    "mealTimes": {
+      "Breakfast": "08:00",
+      "Lunch": "12:30",
+      "Snack": "15:20",
+      "Dinner": "19:30"
+    },
+    "todayMeals": {
+      "Breakfast": {
+        "name": "Chia Seed Pudding with Almond Milk & Berries",
+        "calories": 220,
+        "protein": 6
+      },
+      "Lunch": {
+        "name": "Grilled Chicken Breast with Brown Rice & Broccoli",
+        "calories": 480,
+        "protein": 42
+      },
+      "Dinner": {
+        "name": "Grilled Garlic Prawns with Wild Rice & Asparagus",
+        "calories": 440,
+        "protein": 35
+      },
+      "Snack": {
+        "name": "Carrot & Cucumber Sticks with Hummus",
+        "calories": 140,
+        "protein": 4
+      }
+    },
+    "registeredAt": "2026-11-25T15:23:33.928Z"
+  }
+}

@@ -1,0 +1,201 @@
+/**
+ * Unit tests for the recommendation engine.
+ * Run: npm run test
+ */
+import { describe, expect, it } from 'vitest';
+import {
+  calculateBMI,
+  evaluateFood,
+  getBMICategory,
+  rankFoods,
+} from '../utils/recommendationEngine';
+
+// ── BMI Calculations ──────────────────────────────────────────────────────────
+describe('calculateBMI', () => {
+  it('calculates BMI correctly', () => {
+    expect(calculateBMI(70, 175)).toBe(22.9);
+    expect(calculateBMI(90, 175)).toBe(29.4);
+    expect(calculateBMI(50, 175)).toBe(16.3);
+  });
+
+  it('returns 0 for missing inputs', () => {
+    expect(calculateBMI(0, 175)).toBe(0);
+    expect(calculateBMI(70, 0)).toBe(0);
+  });
+});
+
+describe('getBMICategory', () => {
+  it('categorises correctly', () => {
+    expect(getBMICategory(16)).toBe('Underweight');
+    expect(getBMICategory(22)).toBe('Normal');
+    expect(getBMICategory(27)).toBe('Overweight');
+    expect(getBMICategory(35)).toBe('Obese');
+  });
+});
+
+// ── Helper food and profile builders ─────────────────────────────────────────
+const baseFood = {
+  name: 'Test Food',
+  calories: 200,
+  macronutrients: { protein: 15, carbs: 25, fat: 5 },
+  sodium: 200,
+  sugar: 8,
+  allergens: [],
+  dietaryTags: ['halal'],
+  verified: true,
+};
+
+const baseProfile = {
+  bmi: 22.9,
+  allergies: [],
+  medicalConditions: [],
+  dietaryPreferences: [],
+};
+
+// ── Allergy Exclusion ─────────────────────────────────────────────────────────
+describe('evaluateFood — allergy exclusion', () => {
+  it('avoids food containing a client allergen', () => {
+    const food = { ...baseFood, allergens: ['dairy'] };
+    const profile = { ...baseProfile, allergies: ['dairy'] };
+    const result = evaluateFood(food, profile);
+    expect(result.status).toBe('avoid');
+    expect(result.score).toBe(0);
+    expect(result.matchedRules).toContain('ALLERGY_EXCLUSION');
+  });
+
+  it('does not reject food that lacks the allergen', () => {
+    const food = { ...baseFood, allergens: ['nuts'] };
+    const profile = { ...baseProfile, allergies: ['dairy'] };
+    const result = evaluateFood(food, profile);
+    expect(result.status).not.toBe('avoid');
+  });
+});
+
+// ── Medical Conditions ────────────────────────────────────────────────────────
+describe('evaluateFood — diabetes', () => {
+  const profile = { ...baseProfile, medicalConditions: ['diabetes'] };
+
+  it('penalises high sugar food', () => {
+    const food = { ...baseFood, sugar: 20 };
+    const result = evaluateFood(food, profile);
+    expect(result.matchedRules).toContain('DIABETES_SUGAR');
+    expect(result.score).toBeLessThan(100);
+  });
+
+  it('rewards low sugar and carbs', () => {
+    const food = { ...baseFood, sugar: 5, macronutrients: { ...baseFood.macronutrients, carbs: 15 } };
+    const result = evaluateFood(food, profile);
+    expect(result.matchedRules).toContain('DIABETES_FRIENDLY');
+  });
+});
+
+describe('evaluateFood — hypertension', () => {
+  it('penalises high sodium food', () => {
+    const food = { ...baseFood, sodium: 800 };
+    const profile = { ...baseProfile, medicalConditions: ['hypertension'] };
+    const result = evaluateFood(food, profile);
+    expect(result.matchedRules).toContain('HYPERTENSION_SODIUM');
+    expect(result.score).toBeLessThanOrEqual(65);
+  });
+
+});
+
+describe('evaluateFood — celiac', () => {
+  it('hard-rejects gluten-containing food for celiac client', () => {
+    const food = { ...baseFood, allergens: ['gluten', 'wheat'] };
+    const profile = { ...baseProfile, medicalConditions: ['celiac'] };
+    const result = evaluateFood(food, profile);
+    expect(result.status).toBe('avoid');
+    expect(result.matchedRules).toContain('CELIAC_EXCLUSION');
+  });
+
+  it('accepts gluten-free food for celiac client', () => {
+    const food = { ...baseFood, allergens: [] };
+    const profile = { ...baseProfile, medicalConditions: ['celiac'] };
+    const result = evaluateFood(food, profile);
+    expect(result.matchedRules).toContain('CELIAC_SAFE');
+  });
+});
+
+// ── Dietary Preferences ───────────────────────────────────────────────────────
+describe('evaluateFood — vegan preference', () => {
+  it('penalises non-vegan food for vegan client', () => {
+    const food = { ...baseFood, dietaryTags: ['halal'] }; // no 'vegan' tag
+    const profile = { ...baseProfile, dietaryPreferences: ['vegan'] };
+    const result = evaluateFood(food, profile);
+    expect(result.matchedRules).toContain('VEGAN_MISMATCH');
+  });
+
+  it('rewards vegan food for vegan client', () => {
+    const food = { ...baseFood, dietaryTags: ['vegan', 'halal'] };
+    const profile = { ...baseProfile, dietaryPreferences: ['vegan'] };
+    const result = evaluateFood(food, profile);
+    expect(result.matchedRules).toContain('VEGAN_MATCH');
+  });
+});
+
+describe('evaluateFood — keto preference', () => {
+  it('penalises high-carb food for keto client', () => {
+    const food = { ...baseFood, macronutrients: { ...baseFood.macronutrients, carbs: 40 } };
+    const profile = { ...baseProfile, dietaryPreferences: ['keto'] };
+    const result = evaluateFood(food, profile);
+    expect(result.matchedRules).toContain('KETO_CARBS');
+  });
+
+  it('rewards low-carb food for keto client', () => {
+    const food = { ...baseFood, macronutrients: { ...baseFood.macronutrients, carbs: 5 } };
+    const profile = { ...baseProfile, dietaryPreferences: ['keto'] };
+    const result = evaluateFood(food, profile);
+    expect(result.matchedRules).toContain('KETO_MATCH');
+  });
+});
+
+// ── BMI-based Scoring ─────────────────────────────────────────────────────────
+describe('evaluateFood — overweight BMI', () => {
+  const profile = { ...baseProfile, bmi: 28 };
+
+  it('penalises high-calorie food', () => {
+    const food = { ...baseFood, calories: 600 };
+    const result = evaluateFood(food, profile);
+    expect(result.matchedRules).toContain('OVERWEIGHT_HIGH_CAL');
+  });
+
+  it('rewards high-protein food', () => {
+    const food = { ...baseFood, macronutrients: { ...baseFood.macronutrients, protein: 20 } };
+    const result = evaluateFood(food, profile);
+    expect(result.matchedRules).toContain('OVERWEIGHT_HIGH_PROTEIN');
+  });
+});
+
+// ── Score clamping ────────────────────────────────────────────────────────────
+describe('evaluateFood — score range', () => {
+  it('score is always between 0 and 100', () => {
+    // Worst case
+    const food = { ...baseFood, allergens: [] };
+    const profile = { ...baseProfile, bmi: 35, medicalConditions: ['diabetes', 'hypertension'],
+      dietaryPreferences: ['vegan', 'keto'] };
+    const r1 = evaluateFood(food, profile);
+    expect(r1.score).toBeGreaterThanOrEqual(0);
+    expect(r1.score).toBeLessThanOrEqual(100);
+
+    // Best case
+    const r2 = evaluateFood(baseFood, baseProfile);
+    expect(r2.score).toBeGreaterThanOrEqual(0);
+    expect(r2.score).toBeLessThanOrEqual(100);
+  });
+});
+
+// ── rankFoods ─────────────────────────────────────────────────────────────────
+describe('rankFoods', () => {
+  it('sorts by score descending and filters unverified foods', () => {
+    const foods = [
+      { ...baseFood, id: '1', calories: 600, verified: true }, // worse score for overweight
+      { ...baseFood, id: '2', calories: 100, verified: true },  // better score
+      { ...baseFood, id: '3', calories: 100, verified: false }, // excluded
+    ];
+    const profile = { ...baseProfile, bmi: 28 };
+    const result = rankFoods(foods, profile);
+    expect(result).toHaveLength(2);
+    expect(result[0].food.id).toBe('2'); // lower calorie ranks first
+  });
+});

@@ -1,0 +1,217 @@
+import { Bell } from 'lucide-react';
+import {
+  collection,
+  onSnapshot,
+  orderBy,
+  query,
+  updateDoc,
+  where,
+  doc,
+} from 'firebase/firestore';
+import { useEffect, useRef, useState } from 'react';
+import { useAuth } from '../contexts/AuthContext';
+import { db } from '../firebase';
+import { getActiveMealWindow, getTodayMYT, isMealVerifiedToday } from '../utils/mealSchedule';
+
+function timeAgo(ts) {
+  if (!ts) return '';
+  const date = ts.toDate ? ts.toDate() : new Date(ts);
+  const diff = Math.floor((Date.now() - date.getTime()) / 1000);
+  if (diff < 60) return 'Just now';
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  return `${Math.floor(diff / 86400)}d ago`;
+}
+
+export default function NotificationBell() {
+  const { currentUser, userProfile } = useAuth();
+  const role = userProfile?.role || 'client';
+  const [notifs, setNotifs] = useState([]);
+  const [open, setOpen] = useState(false);
+  const dropRef = useRef(null);
+
+  useEffect(() => {
+    if (!currentUser) {
+      setNotifs([]);
+      return;
+    }
+
+    // 1. Initial load from localStorage (user-specific + role-specific for admin/nutritionist)
+    const userLocal = JSON.parse(localStorage.getItem(`fitbite_notifications_${currentUser.uid}`) || '[]');
+    const roleLocal = role !== 'client'
+      ? JSON.parse(localStorage.getItem(`fitbite_notifications_${role}`) || '[]')
+      : [];
+    const local = [...roleLocal, ...userLocal];
+
+    // 2. Check for active meal window and inject a check-in notification (clients only)
+    function buildMergedNotifs(base) {
+      if (role !== 'client') return base;
+      const today = getTodayMYT();
+      const healthProfileRaw = localStorage.getItem(`fitbite_healthProfile_${currentUser.uid}`);
+      let mealTimes;
+      try {
+        mealTimes = healthProfileRaw ? JSON.parse(healthProfileRaw)?.mealTimes : undefined;
+      } catch (e) { }
+
+      const window = getActiveMealWindow(mealTimes);
+      if (!window) return base;
+
+      const alreadyVerified = isMealVerifiedToday(currentUser.uid, today, window.mealType);
+      if (alreadyVerified) return base;
+
+      // Build a transient check-in notification (not stored to localStorage)
+      const mealEmoji = { Breakfast: '', Lunch: '', Snack: '', Dinner: '' }[window.mealType] || '';
+      const checkInNotif = {
+        id: `meal_checkin_${window.mealType}_${today}`,
+        title: `Meal Check-In Due`,
+        message: `${mealEmoji} It's time for your ${window.mealType} (${window.scheduledTime}). Tap Meal Planner to verify.`,
+        type: 'meal_checkin',
+        read: false,
+        createdAt: new Date().toISOString(),
+      };
+
+      // Prepend only if not already there
+      const alreadyIn = base.some(n => n.id === checkInNotif.id);
+      return alreadyIn ? base : [checkInNotif, ...base];
+    }
+
+    setNotifs(buildMergedNotifs(local));
+
+    function onAdherenceUpdated() {
+      const latestLocal = JSON.parse(localStorage.getItem(`fitbite_notifications_${currentUser.uid}`) || '[]');
+      setNotifs(buildMergedNotifs(latestLocal));
+    }
+    window.addEventListener('fitbite:adherence-updated', onAdherenceUpdated);
+
+    // Re-check active meal window every 30s so notifications appear live at meal time
+    const mealTimer = setInterval(onAdherenceUpdated, 30_000);
+
+    // 3. Listen to Firestore
+    try {
+      const q = query(
+        collection(db, 'notifications'),
+        where('userId', '==', currentUser.uid),
+        orderBy('createdAt', 'desc')
+      );
+      const unsub = onSnapshot(
+        q,
+        (snap) => {
+          if (!snap.empty) {
+            const remote = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+            const map = new Map();
+            local.forEach((n) => map.set(n.id, n));
+            remote.forEach((n) => map.set(n.id, n));
+            const merged = Array.from(map.values()).sort(
+              (a, b) => new Date(b.createdAt?.toDate ? b.createdAt.toDate() : b.createdAt || 0) -
+                new Date(a.createdAt?.toDate ? a.createdAt.toDate() : a.createdAt || 0)
+            );
+            setNotifs(buildMergedNotifs(merged));
+            localStorage.setItem(`fitbite_notifications_${currentUser.uid}`, JSON.stringify(merged));
+          }
+        },
+        (err) => {
+          console.warn('Firestore notifications unconfigured or offline:', err.message);
+        }
+      );
+      return () => {
+        clearInterval(mealTimer);
+        window.removeEventListener('fitbite:adherence-updated', onAdherenceUpdated);
+        unsub();
+      };
+    } catch (e) {
+      console.warn('Notification snapshot setup skipped:', e);
+      return () => {
+        clearInterval(mealTimer);
+        window.removeEventListener('fitbite:adherence-updated', onAdherenceUpdated);
+      };
+    }
+  }, [currentUser]);
+
+  // Close dropdown when clicking outside
+  useEffect(() => {
+    function handle(e) {
+      if (dropRef.current && !dropRef.current.contains(e.target)) setOpen(false);
+    }
+    document.addEventListener('mousedown', handle);
+    return () => document.removeEventListener('mousedown', handle);
+  }, []);
+
+  const unread = notifs.filter((n) => !n.read).length;
+
+  async function markRead(notif) {
+    if (notif.read) return;
+    const updated = notifs.map(n => n.id === notif.id ? { ...n, read: true } : n);
+    setNotifs(updated);
+    if (currentUser?.uid) {
+      localStorage.setItem(`fitbite_notifications_${currentUser.uid}`, JSON.stringify(updated));
+    }
+    if (!notif.id.startsWith('notif_')) {
+      try {
+        await updateDoc(doc(db, 'notifications', notif.id), { read: true });
+      } catch (e) { }
+    }
+  }
+
+  async function markAllRead() {
+    const updated = notifs.map(n => ({ ...n, read: true }));
+    setNotifs(updated);
+    if (currentUser?.uid) {
+      localStorage.setItem(`fitbite_notifications_${currentUser.uid}`, JSON.stringify(updated));
+    }
+    const unreadOnes = notifs.filter((n) => !n.read && !n.id.startsWith('notif_'));
+    try {
+      await Promise.all(
+        unreadOnes.map((n) => updateDoc(doc(db, 'notifications', n.id), { read: true }))
+      );
+    } catch (e) { }
+  }
+
+  return (
+    <div className="notif-bell-wrap" ref={dropRef}>
+      <button
+        className="btn btn-ghost btn-icon"
+        onClick={() => setOpen((o) => !o)}
+        aria-label="Notifications"
+      >
+        <Bell size={18} />
+        {unread > 0 && <span className="notif-badge">{unread > 9 ? '9+' : unread}</span>}
+      </button>
+
+      {open && (
+        <div className="notif-dropdown">
+          <div className="card-header" style={{ padding: '1rem 1.25rem 0.75rem', borderBottom: '1px solid var(--color-border)' }}>
+            <span className="card-title" style={{ fontSize: 'var(--font-size-sm)' }}>
+              Notifications
+            </span>
+            {unread > 0 && (
+              <button
+                className="btn btn-ghost"
+                style={{ fontSize: 'var(--font-size-xs)', padding: '0.25rem 0.5rem' }}
+                onClick={markAllRead}
+              >
+                Mark all read
+              </button>
+            )}
+          </div>
+          {notifs.length === 0 ? (
+            <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--color-text-muted)', fontSize: 'var(--font-size-sm)' }}>
+              No notifications yet
+            </div>
+          ) : (
+            notifs.slice(0, 10).map((n) => (
+              <div
+                key={n.id}
+                className={`notif-item${!n.read ? ' unread' : ''}`}
+                onClick={() => markRead(n)}
+              >
+                <div className="notif-title">{n.title}</div>
+                <div className="notif-body">{n.message}</div>
+                <div className="notif-time">{timeAgo(n.createdAt)}</div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
