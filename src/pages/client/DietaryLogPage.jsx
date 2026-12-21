@@ -247,7 +247,7 @@ export default function DietaryLogPage() {
       });
       setShowForm(true);
     } catch {
-      setNlError('AI parsing failed — proxy may not be running. Please enter your meal manually below.');
+      setNlError('AI service is temporarily busy or unreachable. Please try again in a few seconds, or enter your meal manually below.');
     } finally {
       setNlLoading(false);
     }
@@ -339,7 +339,7 @@ export default function DietaryLogPage() {
           </h3>
         </div>
         <p className="text-sm text-muted mb-4">Describe what you ate and AI will extract the nutritional values.</p>
-        <div style={{ display: 'flex', gap: '0.75rem' }}>
+        <div className="nl-parse-row">
           <input
             id="nl-input"
             type="text"
@@ -351,7 +351,7 @@ export default function DietaryLogPage() {
           />
           <button className="btn btn-primary" onClick={handleNLParse} disabled={nlLoading} id="nl-parse-btn"
             title="Parse with AI" style={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-            {nlLoading ? <span className="spinner" /> : <><Sparkles size={15} /> Parse Meal</>}
+            {nlLoading ? <><span className="spinner" /> Analyzing meal...</> : <><Sparkles size={15} /> Parse Meal</>}
           </button>
         </div>
 

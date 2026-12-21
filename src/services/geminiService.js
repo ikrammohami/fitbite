@@ -7,7 +7,7 @@ import { localParseDietaryLog } from '../utils/localMealParser';
 
 const BASE_URL = import.meta.env.VITE_GEMINI_PROXY_URL || 'http://localhost:3001';
 
-async function callProxy(endpoint, payload, timeoutMs = 2000) {
+async function callProxy(endpoint, payload, timeoutMs = 65000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
