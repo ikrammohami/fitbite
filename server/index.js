@@ -11,10 +11,17 @@
  */
 
 import cors from 'cors';
+import dns from 'dns';
 import dotenv from 'dotenv';
 import express from 'express';
 import fs from 'fs';
+import https from 'https';
 import path from 'path';
+
+// Prefer IPv4 globally (prevents ENETUNREACH / "fetch failed" on cloud containers without IPv6)
+try {
+  dns.setDefaultResultOrder('ipv4first');
+} catch {}
 
 dotenv.config({ path: './server/.env' });
 
@@ -31,8 +38,11 @@ const MODELS = [
 // In-memory runtime store for Telegram configuration (can also be saved to .env)
 let telegramConfig = {
   botToken: process.env.TELEGRAM_BOT_TOKEN || '',
-  botUsername: process.env.TELEGRAM_BOT_USERNAME || 'FitBiteReminderBot',
+  botUsername: process.env.TELEGRAM_BOT_USERNAME || 'FitBiteMealReminderBot',
 };
+
+// Cached getMe bot metadata so status checks never flap after initial verification
+let cachedBotInfo = null;
 
 // Store recent Telegram actions / verified check-ins in memory
 const recentTelegramActions = [];
@@ -68,7 +78,23 @@ let registeredUsers = {};
 
 try {
   if (fs.existsSync(SCHEDULE_FILE)) {
-    registeredUsers = JSON.parse(fs.readFileSync(SCHEDULE_FILE, 'utf8'));
+    const rawUsers = JSON.parse(fs.readFileSync(SCHEDULE_FILE, 'utf8'));
+    // Deduplicate by chatId on startup, keeping the newest registeredAt entry per Telegram chat
+    const newestByChat = new Map();
+    for (const [uid, entry] of Object.entries(rawUsers || {})) {
+      if (!entry?.chatId) continue;
+      const cid = String(entry.chatId);
+      const prev = newestByChat.get(cid);
+      const prevTs = prev?.entry?.registeredAt ? Date.parse(prev.entry.registeredAt) : 0;
+      const curTs = entry.registeredAt ? Date.parse(entry.registeredAt) : 0;
+      if (!prev || curTs >= prevTs) {
+        newestByChat.set(cid, { uid, entry });
+      }
+    }
+    registeredUsers = {};
+    for (const { uid, entry } of newestByChat.values()) {
+      registeredUsers[uid] = entry;
+    }
     console.log(`[Scheduler] Loaded ${Object.keys(registeredUsers).length} registered user(s) from disk.`);
   }
 } catch (e) {
@@ -260,23 +286,77 @@ Be encouraging and specific. No markdown.
 // Telegram Bot Endpoints
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Helper to make Telegram Bot API requests
+// Low-level IPv4 HTTPS JSON request helper for api.telegram.org
+// Avoids Node undici dual-stack IPv6 timeouts ("fetch failed") and long-poll keep-alive collisions on Render
+function telegramHttpsJson(urlStr, { method = 'POST', body = null, timeoutMs = 15000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const payload = body !== null ? JSON.stringify(body) : null;
+    const req = https.request(
+      urlStr,
+      {
+        method,
+        family: 4,
+        agent: false,
+        timeout: timeoutMs,
+        headers: payload
+          ? {
+              'Content-Type': 'application/json',
+              'Content-Length': Buffer.byteLength(payload),
+            }
+          : {},
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => {
+          const raw = Buffer.concat(chunks).toString('utf8');
+          try {
+            resolve(JSON.parse(raw));
+          } catch {
+            reject(new Error(`Invalid JSON from Telegram (HTTP ${res.statusCode})`));
+          }
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Telegram API request timed out'));
+    });
+    req.on('error', (err) => reject(err));
+
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+// Helper to make Telegram Bot API requests (IPv4 + automatic retry)
 async function callTelegramApi(method, body = {}) {
   const token = telegramConfig.botToken || process.env.TELEGRAM_BOT_TOKEN;
   if (!token) {
     throw new Error('Telegram Bot Token is not configured. Admin must set it in Admin Dashboard.');
   }
   const url = `https://api.telegram.org/bot${token}/${method}`;
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const data = await response.json();
-  if (!data.ok) {
-    throw new Error(data.description || `Telegram API error (${data.error_code})`);
+
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const data = await telegramHttpsJson(url, { method: 'POST', body, timeoutMs: 15000 });
+      if (!data.ok) {
+        throw new Error(data.description || `Telegram API error (${data.error_code})`);
+      }
+      return data.result;
+    } catch (err) {
+      lastErr = err;
+      // Do not retry logical Telegram API errors (4xx like invalid chat_id or unauthorized token)
+      if (/Telegram API error|Unauthorized|Bad Request|chat not found|Forbidden/i.test(err.message)) {
+        throw err;
+      }
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 350 * attempt));
+      }
+    }
   }
-  return data.result;
+  throw lastErr;
 }
 
 // 1. Get Telegram Status
@@ -285,13 +365,24 @@ app.get('/api/telegram/status', async (req, res) => {
   if (!token) {
     return res.json({
       configured: false,
-      botUsername: telegramConfig.botUsername || 'FitBiteReminderBot',
+      botUsername: telegramConfig.botUsername || 'FitBiteMealReminderBot',
       message: 'Telegram Bot is not configured.',
+    });
+  }
+
+  if (cachedBotInfo && cachedBotInfo.token === token) {
+    return res.json({
+      configured: true,
+      botUsername: cachedBotInfo.username || telegramConfig.botUsername,
+      botName: cachedBotInfo.first_name,
+      canJoinGroups: cachedBotInfo.can_join_groups,
     });
   }
 
   try {
     const me = await callTelegramApi('getMe');
+    cachedBotInfo = { token, ...me };
+    if (me.username) telegramConfig.botUsername = me.username;
     return res.json({
       configured: true,
       botUsername: me.username || telegramConfig.botUsername,
@@ -310,17 +401,24 @@ app.get('/api/telegram/status', async (req, res) => {
 // 2. Admin: Update Bot Config
 app.post('/api/telegram/config', (req, res) => {
   const { botToken, botUsername } = req.body;
-  if (botToken !== undefined) telegramConfig.botToken = botToken.trim();
-  if (botUsername !== undefined) telegramConfig.botUsername = botUsername.trim();
+  if (botToken !== undefined && botToken.trim() !== '') {
+    telegramConfig.botToken = botToken.trim();
+    cachedBotInfo = null;
+  }
+  if (botUsername !== undefined && botUsername.trim() !== '') {
+    telegramConfig.botUsername = botUsername.trim();
+  }
 
   // Try updating server/.env file
   try {
     const envPath = path.resolve('./server/.env');
     let envContent = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : '';
-    if (envContent.includes('TELEGRAM_BOT_TOKEN=')) {
-      envContent = envContent.replace(/TELEGRAM_BOT_TOKEN=.*(\r?\n|$)/g, `TELEGRAM_BOT_TOKEN=${telegramConfig.botToken}\n`);
-    } else {
-      envContent += `\nTELEGRAM_BOT_TOKEN=${telegramConfig.botToken}\n`;
+    if (telegramConfig.botToken) {
+      if (envContent.includes('TELEGRAM_BOT_TOKEN=')) {
+        envContent = envContent.replace(/TELEGRAM_BOT_TOKEN=.*(\r?\n|$)/g, `TELEGRAM_BOT_TOKEN=${telegramConfig.botToken}\n`);
+      } else {
+        envContent += `\nTELEGRAM_BOT_TOKEN=${telegramConfig.botToken}\n`;
+      }
     }
     if (envContent.includes('TELEGRAM_BOT_USERNAME=')) {
       envContent = envContent.replace(/TELEGRAM_BOT_USERNAME=.*(\r?\n|$)/g, `TELEGRAM_BOT_USERNAME=${telegramConfig.botUsername}\n`);
@@ -567,19 +665,16 @@ async function pollTelegramUpdates() {
 
   try {
     const url = `https://api.telegram.org/bot${token}/getUpdates?offset=${lastUpdateOffset}&timeout=20`;
-    const res = await fetch(url);
-    if (res.ok) {
-      const data = await res.json();
-      if (data.ok && Array.isArray(data.result)) {
-        for (const update of data.result) {
-          lastUpdateOffset = update.update_id + 1;
+    const data = await telegramHttpsJson(url, { method: 'GET', timeoutMs: 28000 });
+    if (data?.ok && Array.isArray(data.result)) {
+      for (const update of data.result) {
+        lastUpdateOffset = update.update_id + 1;
 
-          // Dispatch to internal webhook handler
-          try {
-            await handleTelegramUpdate(update);
-          } catch (e) {
-            console.error('Error handling update:', e.message);
-          }
+        // Dispatch to internal webhook handler
+        try {
+          await handleTelegramUpdate(update);
+        } catch (e) {
+          console.error('Error handling update:', e.message);
         }
       }
     }
@@ -804,6 +899,14 @@ app.get('/api/telegram/linked-chat/:uid', (req, res) => {
 app.post('/api/telegram/register-schedule', (req, res) => {
   const { uid, chatId, name, mealTimes, todayMeals } = req.body;
   if (!uid || !chatId) return res.status(400).json({ error: 'uid and chatId required' });
+
+  // Ensure one Telegram chatId is only linked to one active FitBite uid (prevents duplicate reminders)
+  for (const [existingUid, existingEntry] of Object.entries(registeredUsers)) {
+    if (existingUid !== uid && String(existingEntry?.chatId) === String(chatId)) {
+      delete registeredUsers[existingUid];
+      console.log(`[Scheduler] Replaced older schedule uid=${existingUid} sharing chatId=${chatId} with uid=${uid}`);
+    }
+  }
 
   const prevTimes = registeredUsers[uid]?.mealTimes || {};
   const nextTimes = mealTimes || { Breakfast: '08:00', Lunch: '12:30', Snack: '16:00', Dinner: '19:30' };

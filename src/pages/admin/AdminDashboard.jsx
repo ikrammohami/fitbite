@@ -105,14 +105,22 @@ export default function AdminDashboard() {
     }
   }
 
+  async function refreshTelegramStatus() {
+    const st = await getTelegramStatus();
+    setTgStatus(st);
+    if (st?.botUsername) setTgConfig((c) => ({ ...c, botUsername: st.botUsername }));
+  }
+
   useEffect(() => {
     fetchUsers();
-    // Load Telegram bot status
-    getTelegramStatus().then((st) => {
-      setTgStatus(st);
-      if (st?.botUsername) setTgConfig((c) => ({ ...c, botUsername: st.botUsername }));
-    });
+    refreshTelegramStatus();
   }, [currentUser?.uid]);
+
+  useEffect(() => {
+    if (telegramModalOpen) {
+      refreshTelegramStatus();
+    }
+  }, [telegramModalOpen]);
 
   async function handleSaveTelegramConfig(e) {
     e.preventDefault();
@@ -138,6 +146,14 @@ export default function AdminDashboard() {
         chatId: testChatId.trim() || undefined,
         message: '<b>FitBite Admin Test Alert</b>\nSystem administrator verified that Telegram Bot notification services are healthy and active!',
       });
+      setTgStatus((prev) => ({
+        ...(prev || {}),
+        configured: true,
+        botUsername: res.bot?.username || prev?.botUsername || tgConfig.botUsername || 'FitBiteMealReminderBot',
+      }));
+      if (res.bot?.username) {
+        setTgConfig((c) => ({ ...c, botUsername: res.bot.username }));
+      }
       setTgFeedback(testChatId ? 'Test alert successfully delivered to Chat ID!' : `Bot verified: ${res.bot?.first_name || 'FitBite Bot'} (@${res.bot?.username || 'Bot'})`);
     } catch (err) {
       setTgFeedback(`Test failed: ${err.message}`);

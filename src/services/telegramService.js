@@ -7,13 +7,22 @@ const PROXY_URL = import.meta.env.VITE_GEMINI_PROXY_URL || 'http://localhost:300
  * Get Telegram Bot status and config from backend
  */
 export async function getTelegramStatus() {
-  try {
-    const res = await fetch(`${PROXY_URL}/api/telegram/status`);
-    if (!res.ok) throw new Error('Status fetch failed');
-    return await res.json();
-  } catch (e) {
-    return { configured: false, botUsername: null, error: e.message };
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = await fetch(`${PROXY_URL}/api/telegram/status`);
+      if (!res.ok) throw new Error('Status fetch failed');
+      const data = await res.json();
+      if (data.configured || !data.error || attempt === 2) {
+        return data;
+      }
+    } catch (e) {
+      if (attempt === 2) {
+        return { configured: false, botUsername: null, error: e.message };
+      }
+    }
+    await new Promise((r) => setTimeout(r, 1000));
   }
+  return { configured: false, botUsername: null };
 }
 
 /**
