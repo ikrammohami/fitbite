@@ -43,8 +43,8 @@ export default function ReportAnalysisPage() {
       setLoading(true);
       const timeout = (ms) => new Promise((_, r) => setTimeout(() => r(new Error('timeout')), ms));
       try {
-        const [usersSnap, foodsSnap, logsSnap, recsSnap, plansSnap, profilesSnap] = await Promise.race([
-          Promise.all([
+        const settled = await Promise.race([
+          Promise.allSettled([
             getDocs(collection(db, 'users')),
             getDocs(collection(db, 'foods')),
             getDocs(collection(db, 'dietaryLogs')),
@@ -52,14 +52,24 @@ export default function ReportAnalysisPage() {
             getDocs(collection(db, 'mealPlans')),
             getDocs(collection(db, 'healthProfiles')),
           ]),
-          timeout(3000),
+          timeout(8000),
         ]);
 
-        const users = usersSnap.docs.map(d => d.data());
-        const remoteFoods = foodsSnap.docs.map(d => ({ id: d.id, ...d.data() })).filter(f => !DUMMY_IDS.has(f.id));
+        const [usersRes, foodsRes, logsRes, recsRes, plansRes, profilesRes] = settled;
+        const anySucceeded = settled.some((r) => r.status === 'fulfilled');
+        if (!anySucceeded) {
+          throw new Error('All Firestore queries failed');
+        }
+
+        const users = usersRes.status === 'fulfilled' ? usersRes.value.docs.map(d => d.data()) : [];
+        const remoteFoods = foodsRes.status === 'fulfilled'
+          ? foodsRes.value.docs.map(d => ({ id: d.id, ...d.data() })).filter(f => !DUMMY_IDS.has(f.id))
+          : [];
         const foods = getMergedFoods(remoteFoods);
-        const allLogs = logsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-        const profiles = profilesSnap.docs.map(d => d.data());
+        const allLogs = logsRes.status === 'fulfilled' ? logsRes.value.docs.map(d => ({ id: d.id, ...d.data() })) : [];
+        const profiles = profilesRes.status === 'fulfilled' ? profilesRes.value.docs.map(d => d.data()) : [];
+        const recsCount = recsRes.status === 'fulfilled' ? recsRes.value.docs.length : 0;
+        const plansCount = plansRes.status === 'fulfilled' ? plansRes.value.docs.length : 0;
 
         const dist = { Underweight: 0, Normal: 0, Overweight: 0, Obese: 0 };
         profiles.forEach(p => {
@@ -92,8 +102,8 @@ export default function ReportAnalysisPage() {
           totalFoods: foods.length,
           verifiedFoods: foods.filter(f => f.verified).length,
           totalLogs: allLogs.length,
-          totalRecommendations: recsSnap.docs.length,
-          totalMealPlans: plansSnap.docs.length,
+          totalRecommendations: recsCount,
+          totalMealPlans: plansCount,
         });
       } catch (err) {
         console.warn('Report fetch timed out, using local fallback:', err.message);

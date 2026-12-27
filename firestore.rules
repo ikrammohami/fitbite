@@ -91,6 +91,13 @@ service cloud.firestore {
       allow delete: if isAuthenticated() && (isOwner(resource.data.clientId) || isAdmin());
     }
 
+    // --- foodRecommendations collection ---
+    match /foodRecommendations/{recId} {
+      allow read: if isAuthenticated() && (isOwner(resource.data.userID) || isNutritionist());
+      allow create: if isAuthenticated() && isActive() && isOwner(request.resource.data.userID);
+      allow delete: if isAdmin();
+    }
+
     // --- notifications collection ---
     match /notifications/{notifId} {
       allow read: if isAuthenticated() && isOwner(resource.data.userId);
