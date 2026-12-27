@@ -1150,7 +1150,7 @@ export default function MealPlannerPage() {
           <span className="page-eyebrow">Weekly Nutrition Hub</span>
           <h1 className="page-title">Meal Planner</h1>
           <p className="page-subtitle">
-            Plan your week, your way.
+            Generate an automated PDF plan, build manually cell-by-cell, or request a custom plan from certified dietitians.
           </p>
         </div>
 
@@ -1195,7 +1195,7 @@ export default function MealPlannerPage() {
           <span className="page-eyebrow">Weekly Nutrition Hub</span>
           <h1 className="page-title">Meal Planner</h1>
           <p className="page-subtitle">
-            Plan your week, your way.
+            Generate an automated PDF plan, build manually cell-by-cell, or request a custom plan from certified dietitians.
           </p>
         </div>
         <div style={{ marginLeft: 'auto', background: '#fff', padding: '0.8rem 1.4rem', borderRadius: '12px', border: '1px solid var(--bb-border)', boxShadow: '0 2px 8px rgba(0,0,0,0.04)', textAlign: 'right' }}>
