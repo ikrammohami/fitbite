@@ -187,35 +187,55 @@ export async function loadUserWeeklyMealPlans(uid) {
 
     if (snap && !snap.empty) {
       const remoteAdaptive = snap.docs
-        .map((d) => ({ id: d.id, ...d.data() }))
-        .filter((p) => p.planSource === 'adaptive_weekly' && Array.isArray(p.days || p.dailyMeals));
+        .map((d) => {
+          const data = d.data();
+          return {
+            ...data,
+            firestoreId: d.id,
+            id: data.id || d.id,
+            days: data.days || data.dailyMeals || [],
+            dailyMeals: data.dailyMeals || data.days || [],
+          };
+        })
+        .filter(
+          (p) =>
+            p.planSource === 'adaptive_weekly' &&
+            p.planStatus !== 'reset' &&
+            p.planStatus !== 'deleted' &&
+            Array.isArray(p.days) &&
+            p.days.length > 0
+        );
 
       if (remoteAdaptive.length > 0) {
-        // Merge remote + local by id / weekStartDate + generatedDate
-        const byId = new Map();
-        localPlans.forEach((lp) => byId.set(lp.firestoreId || lp.id, lp));
+        // Merge remote + local using canonical plan id so the same plan never duplicates
+        const byCanonicalId = new Map();
+        localPlans
+          .filter((lp) => lp.planStatus !== 'reset' && lp.planStatus !== 'deleted')
+          .forEach((lp) => {
+            const key = lp.id || lp.firestoreId;
+            if (key) byCanonicalId.set(key, lp);
+          });
         remoteAdaptive.forEach((rp) => {
-          const normalized = {
-            ...rp,
-            firestoreId: rp.id,
-            days: rp.days || rp.dailyMeals || [],
-            dailyMeals: rp.dailyMeals || rp.days || [],
-          };
-          byId.set(rp.id, normalized);
+          const key = rp.id || rp.firestoreId;
+          if (key) byCanonicalId.set(key, rp);
         });
-        localPlans = Array.from(byId.values());
+        localPlans = Array.from(byCanonicalId.values());
       }
     }
   } catch (err) {
     console.warn('Weekly meal plans Firestore load skipped, using local cache:', err.message);
   }
 
-  // Sort newest first by weekStartDate then generatedDate
-  const sorted = [...localPlans].sort((a, b) => {
-    const wCmp = String(b.weekStartDate || '').localeCompare(String(a.weekStartDate || ''));
-    if (wCmp !== 0) return wCmp;
-    return String(b.generatedDate || b.createdAt || '').localeCompare(String(a.generatedDate || a.createdAt || ''));
-  });
+  // Sort newest first by weekStartDate, preferring confirmed plans, then generatedDate
+  const sorted = [...localPlans]
+    .filter((p) => p.planStatus !== 'reset' && p.planStatus !== 'deleted')
+    .sort((a, b) => {
+      const wCmp = String(b.weekStartDate || '').localeCompare(String(a.weekStartDate || ''));
+      if (wCmp !== 0) return wCmp;
+      const confCmp = (b.confirmed ? 1 : 0) - (a.confirmed ? 1 : 0);
+      if (confCmp !== 0) return confCmp;
+      return String(b.generatedDate || b.createdAt || '').localeCompare(String(a.generatedDate || a.createdAt || ''));
+    });
 
   const { weekStartDate: currentWeekStartDate } = getWeekBoundsMYT();
 
@@ -244,15 +264,25 @@ export async function loadUserWeeklyMealPlans(uid) {
     return { ...p, planStatus: p.planStatus || 'archived' };
   });
 
-  writeLocalPlans(uid, normalizedPlans);
-
+  // Deduplicate archived history to 1 clean plan per weekStartDate (keeping confirmed/newest)
   const activePlan = normalizedPlans.find((p) => p.planStatus === 'active') || null;
-  const historyPlans = normalizedPlans.filter((p) => p !== activePlan);
+  const seenArchivedWeeks = new Set();
+  const historyPlans = [];
+  for (const p of normalizedPlans) {
+    if (p === activePlan) continue;
+    const wk = p.weekStartDate || p.id;
+    if (seenArchivedWeeks.has(wk)) continue;
+    seenArchivedWeeks.add(wk);
+    historyPlans.push(p);
+  }
+
+  const dedupedAll = activePlan ? [activePlan, ...historyPlans] : historyPlans;
+  writeLocalPlans(uid, dedupedAll);
 
   return {
     activePlan,
     historyPlans,
-    allPlans: normalizedPlans,
+    allPlans: dedupedAll,
   };
 }
 
