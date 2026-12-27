@@ -62,9 +62,9 @@ service cloud.firestore {
 
     // --- mealPlans collection ---
     match /mealPlans/{planId} {
-      allow read: if isAuthenticated() && (isOwner(resource.data.clientId) || isNutritionist());
-      allow create: if isAuthenticated() && isActive() && isNutritionist();
-      allow update: if isAuthenticated() && isActive() && isNutritionist();
+      allow read: if isAuthenticated() && (isOwner(resource.data.clientId) || isOwner(resource.data.userId) || isNutritionist());
+      allow create: if isAuthenticated() && isActive() && (isOwner(request.resource.data.clientId) || isOwner(request.resource.data.userId) || isNutritionist());
+      allow update: if isAuthenticated() && isActive() && (isOwner(resource.data.clientId) || isOwner(resource.data.userId) || isNutritionist());
       allow delete: if isAdmin();
     }
 

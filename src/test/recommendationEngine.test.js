@@ -4,11 +4,19 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  assessHealthProfile,
   calculateBMI,
   evaluateFood,
   getBMICategory,
   rankFoods,
 } from '../utils/recommendationEngine';
+import { DEFAULT_HEALTHY_FOODS } from '../data/defaultFoods';
+import {
+  generateAdaptiveWeeklyMealPlan,
+  getSuitableReplacementFoods,
+  replaceMealInPlan,
+} from '../utils/mealPlanGenerator';
+import { getWeekBoundsMYT, isWeeklyReassessmentDue } from '../utils/weeklyMealPlanService';
 
 // ── BMI Calculations ──────────────────────────────────────────────────────────
 describe('calculateBMI', () => {
@@ -197,5 +205,89 @@ describe('rankFoods', () => {
     const result = rankFoods(foods, profile);
     expect(result).toHaveLength(2);
     expect(result[0].food.id).toBe('2'); // lower calorie ranks first
+  });
+});
+
+// ── Adaptive Weekly Meal Planning Tests ───────────────────────────────────────
+describe('Adaptive Weekly Meal Planning', () => {
+  it('computes Monday–Sunday week bounds accurately and triggers Monday reassessment on new week', () => {
+    const bounds = getWeekBoundsMYT('2026-12-28'); // Monday
+    expect(bounds.weekStartDate).toBe('2026-12-28');
+    expect(bounds.weekEndDate).toBe('2027-01-03');
+    expect(bounds.isMonday).toBe(true);
+
+    const midWeek = getWeekBoundsMYT('2026-12-24'); // Thursday
+    expect(midWeek.weekStartDate).toBe('2026-12-21');
+    expect(midWeek.weekEndDate).toBe('2026-12-27');
+
+    expect(isWeeklyReassessmentDue({ height: 170, weight: 72 }, '2026-12-28')).toBe(true);
+    expect(isWeeklyReassessmentDue({ height: 170, weight: 72, lastAssessedWeek: '2026-12-21' }, '2026-12-28')).toBe(true);
+    expect(isWeeklyReassessmentDue({ height: 170, weight: 72, lastAssessedWeek: '2026-12-28' }, '2026-12-28')).toBe(false);
+  });
+
+  it('evaluates age-appropriate BMI context without imposing restrictive crash diets', () => {
+    const olderAdult = assessHealthProfile({ age: 68, height: 165, weight: 66, gender: 'female', goal: 'lose' });
+    expect(olderAdult.ageGroup).toBe('older_adult');
+    expect(olderAdult.ageAppropriateStatus).toBe('Optimal Older-Adult Range');
+    expect(olderAdult.recommendedCalories).toBeGreaterThanOrEqual(1400);
+
+    const youth = assessHealthProfile({ age: 17, height: 168, weight: 75, gender: 'male', goal: 'lose' });
+    expect(youth.ageGroup).toBe('youth');
+    expect(youth.recommendedCalories).toBeGreaterThanOrEqual(1400);
+  });
+
+  it('generates a 7-day meal plan strictly from Food Database items, excluding Avoid foods and avoiding consecutive repetition', () => {
+    const profile = {
+      age: 26,
+      height: 170,
+      weight: 78,
+      bmi: 27.0,
+      allergies: ['Fish'],
+      medicalConditions: ['Hypertension'],
+      dietaryPreferences: ['Halal'],
+    };
+
+    const plan = generateAdaptiveWeeklyMealPlan({
+      healthProfile: profile,
+      focus: 'heart-healthy',
+      targetCalories: 1900,
+      databaseFoods: DEFAULT_HEALTHY_FOODS,
+      evaluateFn: evaluateFood,
+    });
+
+    expect(plan.days).toHaveLength(7);
+    const dbNames = new Set(DEFAULT_HEALTHY_FOODS.map((f) => f.name));
+    const fishNames = new Set(
+      DEFAULT_HEALTHY_FOODS.filter((f) => (f.allergens || []).some((a) => a.toLowerCase() === 'fish')).map((f) => f.name)
+    );
+
+    plan.days.forEach((day, idx) => {
+      for (const slot of ['Breakfast', 'Lunch', 'Dinner', 'Snack']) {
+        const meal = day.meals[slot];
+        expect(dbNames.has(meal.name)).toBe(true); // 100% from Food Database
+        expect(fishNames.has(meal.name)).toBe(false); // Hard allergy excluded
+        if (idx > 0) {
+          expect(meal.name).not.toBe(plan.days[idx - 1].meals[slot].name); // Anti-repetition across consecutive days
+        }
+      }
+    });
+
+    const replacements = getSuitableReplacementFoods({
+      mealType: 'Lunch',
+      healthProfile: profile,
+      databaseFoods: DEFAULT_HEALTHY_FOODS,
+      excludeFoodName: plan.days[0].meals.Lunch.name,
+      evaluateFn: evaluateFood,
+    });
+    expect(replacements.length).toBeGreaterThan(0);
+    expect(replacements.every((r) => !fishNames.has(r.name))).toBe(true);
+
+    const updated = replaceMealInPlan({
+      currentPlan: plan,
+      dayName: 'Monday',
+      mealType: 'Lunch',
+      replacementFood: replacements[0],
+    });
+    expect(updated.days[0].meals.Lunch.name).toBe(replacements[0].name);
   });
 });

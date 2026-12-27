@@ -1,0 +1,368 @@
+import {
+  addDoc,
+  collection,
+  doc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { db } from '../firebase';
+import { getTodayMYT } from './mealSchedule';
+import { assessHealthProfile, calculateBMI } from './recommendationEngine';
+
+/**
+ * Compute Monday (weekStartDate) and Sunday (weekEndDate) in YYYY-MM-DD
+ * for a given YYYY-MM-DD date string in Malaysia Time (UTC+8).
+ */
+export function getWeekBoundsMYT(dateStr = getTodayMYT()) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  const dayOfWeek = dt.getUTCDay(); // 0 = Sun, 1 = Mon, ... 6 = Sat
+  const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+
+  const monday = new Date(dt);
+  monday.setUTCDate(dt.getUTCDate() + diffToMonday);
+
+  const sunday = new Date(monday);
+  sunday.setUTCDate(monday.getUTCDate() + 6);
+
+  const fmt = (dateObj) => dateObj.toISOString().slice(0, 10);
+  return {
+    todayDate: dateStr,
+    weekStartDate: fmt(monday),
+    weekEndDate: fmt(sunday),
+    isMonday: dayOfWeek === 1,
+  };
+}
+
+/**
+ * Format YYYY-MM-DD into a friendly readable label (e.g. "28 Dec 2026").
+ */
+export function formatShortDate(ymd) {
+  if (!ymd || typeof ymd !== 'string') return '—';
+  const [y, m, d] = ymd.split('-').map(Number);
+  if (!y || !m || !d) return ymd;
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  return dt.toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+}
+
+/**
+ * Determine if the user should be prompted for their weekly Monday health reassessment.
+ * Prompts at the beginning of every new week (Monday onwards) until the user confirms
+ * their health profile for `currentWeekStartDate`.
+ */
+export function isWeeklyReassessmentDue(healthProfile, currentWeekStartDate = getWeekBoundsMYT().weekStartDate) {
+  if (!healthProfile) return false;
+  const hasBaseMetrics = Boolean(healthProfile.height && healthProfile.weight);
+  if (!hasBaseMetrics) return false; // Initial onboarding handles brand-new empty profiles
+
+  const lastWeek = healthProfile.lastAssessedWeek || '';
+  if (!lastWeek) return true;
+  return lastWeek < currentWeekStartDate;
+}
+
+/**
+ * Save updated weekly health reassessment (latest weight, auto-calculated BMI, conditions,
+ * allergies/restrictions, preferences, and assessment date) to localStorage and Firestore.
+ */
+export async function saveWeeklyHealthReassessment(uid, existingProfile = {}, updates = {}) {
+  if (!uid) throw new Error('Authenticated user ID is required.');
+
+  const { todayDate, weekStartDate } = getWeekBoundsMYT();
+  const height = parseFloat(updates.height ?? existingProfile.height);
+  const weight = parseFloat(updates.weight ?? existingProfile.weight);
+  const age = parseInt(updates.age ?? existingProfile.age ?? 25, 10);
+
+  if (!height || height <= 0 || !weight || weight <= 0) {
+    throw new Error('Valid height and weight are required to calculate BMI.');
+  }
+
+  const bmi = calculateBMI(weight, height);
+  const mergedDraft = {
+    ...existingProfile,
+    ...updates,
+    height,
+    weight,
+    age,
+    bmi,
+  };
+
+  const assessment = assessHealthProfile(mergedDraft);
+  const prevHistory = Array.isArray(existingProfile.assessmentHistory)
+    ? existingProfile.assessmentHistory
+    : [];
+
+  const historyEntry = {
+    assessedDate: todayDate,
+    weekStartDate,
+    weight,
+    height,
+    bmi,
+    bmiCategory: assessment.bmiCategory,
+    ageAppropriateStatus: assessment.ageAppropriateStatus,
+  };
+
+  // Replace entry if reassessing within the exact same week, otherwise prepend (keep last 24 weeks)
+  const filteredHistory = prevHistory.filter((h) => h.weekStartDate !== weekStartDate);
+  const updatedProfile = {
+    ...mergedDraft,
+    bmi,
+    bmiCategory: assessment.bmiCategory,
+    dailyCalorieTarget: mergedDraft.dailyCalorieTarget || assessment.recommendedCalories,
+    lastAssessedDate: todayDate,
+    lastAssessedWeek: weekStartDate,
+    assessmentHistory: [historyEntry, ...filteredHistory].slice(0, 24),
+    updatedAt: new Date().toISOString(),
+  };
+
+  localStorage.setItem(`fitbite_healthProfile_${uid}`, JSON.stringify(updatedProfile));
+
+  try {
+    await Promise.race([
+      setDoc(
+        doc(db, 'healthProfiles', uid),
+        {
+          ...updatedProfile,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Firestore timeout')), 2000)),
+    ]);
+  } catch (err) {
+    console.warn('Weekly reassessment Firestore sync deferred, cached locally:', err.message);
+  }
+
+  window.dispatchEvent(new CustomEvent('fitbite:health-profile-updated', { detail: { uid, profile: updatedProfile } }));
+  return { profile: updatedProfile, assessment };
+}
+
+function getLocalWeeklyHistoryKey(uid) {
+  return `fitbite_weeklyPlansHistory_${uid}`;
+}
+
+function readLocalPlans(uid) {
+  if (!uid) return [];
+  try {
+    const raw = localStorage.getItem(getLocalWeeklyHistoryKey(uid));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+  return [];
+}
+
+function writeLocalPlans(uid, plans) {
+  if (!uid) return;
+  try {
+    localStorage.setItem(getLocalWeeklyHistoryKey(uid), JSON.stringify(plans));
+    const active = plans.find((p) => p.planStatus === 'active') || plans[0] || null;
+    if (active) {
+      localStorage.setItem(`fitbite_autoPlan_${uid}`, JSON.stringify(active));
+    }
+  } catch {}
+}
+
+/**
+ * Load all Adaptive Weekly Meal Plans for `uid` from Firestore `mealPlans` + localStorage cache.
+ * Never auto-generates a new plan on open.
+ */
+export async function loadUserWeeklyMealPlans(uid) {
+  if (!uid) return { activePlan: null, historyPlans: [], allPlans: [] };
+
+  let localPlans = readLocalPlans(uid);
+
+  try {
+    const snap = await Promise.race([
+      getDocs(query(collection(db, 'mealPlans'), where('clientId', '==', uid))),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Firestore timeout')), 1800)),
+    ]);
+
+    if (snap && !snap.empty) {
+      const remoteAdaptive = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .filter((p) => p.planSource === 'adaptive_weekly' && Array.isArray(p.days || p.dailyMeals));
+
+      if (remoteAdaptive.length > 0) {
+        // Merge remote + local by id / weekStartDate + generatedDate
+        const byId = new Map();
+        localPlans.forEach((lp) => byId.set(lp.firestoreId || lp.id, lp));
+        remoteAdaptive.forEach((rp) => {
+          const normalized = {
+            ...rp,
+            firestoreId: rp.id,
+            days: rp.days || rp.dailyMeals || [],
+            dailyMeals: rp.dailyMeals || rp.days || [],
+          };
+          byId.set(rp.id, normalized);
+        });
+        localPlans = Array.from(byId.values());
+      }
+    }
+  } catch (err) {
+    console.warn('Weekly meal plans Firestore load skipped, using local cache:', err.message);
+  }
+
+  // Sort newest first by weekStartDate then generatedDate
+  const sorted = [...localPlans].sort((a, b) => {
+    const wCmp = String(b.weekStartDate || '').localeCompare(String(a.weekStartDate || ''));
+    if (wCmp !== 0) return wCmp;
+    return String(b.generatedDate || b.createdAt || '').localeCompare(String(a.generatedDate || a.createdAt || ''));
+  });
+
+  // Ensure at most one active plan (the latest active one); older ones remain preserved as archived
+  let foundActive = false;
+  const normalizedPlans = sorted.map((p) => {
+    if (p.planStatus === 'active' && !foundActive) {
+      foundActive = true;
+      return p;
+    }
+    if (p.planStatus === 'active' && foundActive) {
+      return { ...p, planStatus: 'archived' };
+    }
+    return { ...p, planStatus: p.planStatus || 'archived' };
+  });
+
+  writeLocalPlans(uid, normalizedPlans);
+
+  const activePlan = normalizedPlans.find((p) => p.planStatus === 'active') || null;
+  const historyPlans = normalizedPlans.filter((p) => p !== activePlan);
+
+  return {
+    activePlan,
+    historyPlans,
+    allPlans: normalizedPlans,
+  };
+}
+
+/**
+ * Save a newly generated weekly meal plan version to Firestore `mealPlans` and archive
+ * any previous active weekly meal plans without overwriting or deleting history.
+ */
+export async function saveNewWeeklyMealPlanVersion({
+  uid,
+  generatedPlan,
+  healthProfile,
+  weekStartDate,
+  weekEndDate,
+}) {
+  if (!uid || !generatedPlan) throw new Error('uid and generatedPlan are required');
+
+  const assessment = assessHealthProfile(healthProfile || {});
+  const nowIso = new Date().toISOString();
+
+  const healthProfileSnapshot = {
+    weight: parseFloat(healthProfile?.weight) || null,
+    height: parseFloat(healthProfile?.height) || null,
+    age: parseInt(healthProfile?.age, 10) || null,
+    gender: healthProfile?.gender || 'male',
+    bmi: assessment.bmi,
+    bmiCategory: assessment.bmiCategory,
+    ageAppropriateStatus: assessment.ageAppropriateStatus,
+    dailyCalorieTarget: generatedPlan.targetCalories || assessment.recommendedCalories,
+    medicalConditions: healthProfile?.medicalConditions || [],
+    allergies: healthProfile?.allergies || [],
+    dietaryPreferences: healthProfile?.dietaryPreferences || [],
+    assessedDate: healthProfile?.lastAssessedDate || getTodayMYT(),
+  };
+
+  const existing = readLocalPlans(uid);
+
+  // Archive all previous active plans locally (never overwrite them!)
+  const archivedExisting = existing.map((p) =>
+    p.planStatus === 'active' ? { ...p, planStatus: 'archived' } : p
+  );
+
+  const newPlanRecord = {
+    ...generatedPlan,
+    id: `weekly_${weekStartDate}_${Date.now()}`,
+    userId: uid,
+    clientId: uid, // compatible with existing firestore.rules & nutritionist queries
+    planSource: 'adaptive_weekly',
+    weekStartDate,
+    weekEndDate,
+    generatedDate: nowIso,
+    healthProfileSnapshot,
+    dailyMeals: generatedPlan.days,
+    days: generatedPlan.days,
+    planStatus: 'active',
+    status: 'active',
+  };
+
+  // Archive prior active adaptive plans in Firestore (non-destructive update)
+  for (const prev of existing.filter((p) => p.planStatus === 'active' && p.firestoreId)) {
+    updateDoc(doc(db, 'mealPlans', prev.firestoreId), {
+      planStatus: 'archived',
+      status: 'archived',
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+  }
+
+  // Save new weekly plan version to Firestore `mealPlans`
+  try {
+    const docRef = await Promise.race([
+      addDoc(collection(db, 'mealPlans'), {
+        ...newPlanRecord,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Firestore timeout')), 2500)),
+    ]);
+    if (docRef?.id) {
+      newPlanRecord.firestoreId = docRef.id;
+    }
+  } catch (err) {
+    console.warn('Firestore weekly mealPlan save deferred, stored locally:', err.message);
+  }
+
+  const updatedAll = [newPlanRecord, ...archivedExisting];
+  writeLocalPlans(uid, updatedAll);
+
+  return {
+    activePlan: newPlanRecord,
+    historyPlans: archivedExisting,
+    allPlans: updatedAll,
+  };
+}
+
+/**
+ * Update meals inside the currently active weekly plan (e.g., when user replaces a single meal)
+ * without losing history or creating duplicate weeks.
+ */
+export async function updateActiveWeeklyMealPlan(uid, updatedPlan) {
+  if (!uid || !updatedPlan) return updatedPlan;
+
+  const existing = readLocalPlans(uid);
+  const updatedWithSync = {
+    ...updatedPlan,
+    dailyMeals: updatedPlan.days,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const nextList = existing.some((p) => p.id === updatedPlan.id || (p.firestoreId && p.firestoreId === updatedPlan.firestoreId))
+    ? existing.map((p) =>
+        p.id === updatedPlan.id || (p.firestoreId && p.firestoreId === updatedPlan.firestoreId)
+          ? updatedWithSync
+          : p
+      )
+    : [updatedWithSync, ...existing];
+
+  writeLocalPlans(uid, nextList);
+
+  const fsId = updatedPlan.firestoreId || (!String(updatedPlan.id || '').startsWith('weekly_') && !String(updatedPlan.id || '').startsWith('plan_') ? updatedPlan.id : null);
+  if (fsId) {
+    updateDoc(doc(db, 'mealPlans', fsId), {
+      days: updatedPlan.days,
+      dailyMeals: updatedPlan.days,
+      weeklyStats: updatedPlan.weeklyStats,
+      groceryList: updatedPlan.groceryList || [],
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+  }
+
+  return updatedWithSync;
+}

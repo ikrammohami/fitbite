@@ -4,8 +4,9 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { db } from '../../firebase';
-import { calculateBMI, getBMICategory, calculateCalorieTarget } from '../../utils/recommendationEngine';
-import { DEFAULT_MEAL_TIMES } from '../../utils/mealSchedule';
+import { calculateBMI, getBMICategory, calculateCalorieTarget, assessHealthProfile } from '../../utils/recommendationEngine';
+import { DEFAULT_MEAL_TIMES, getTodayMYT } from '../../utils/mealSchedule';
+import { formatShortDate, getWeekBoundsMYT } from '../../utils/weeklyMealPlanService';
 import { TELEGRAM_LINKED_EVENT } from '../../utils/telegramLink';
 import {
   getTelegramStatus,
@@ -105,6 +106,8 @@ export default function HealthProfilePage() {
   const [saved, setSaved] = useState(false);
   const [savedAction, setSavedAction] = useState(null); // 'save' | 'update'
   const [hasExistingProfile, setHasExistingProfile] = useState(false);
+  const [lastAssessedDate, setLastAssessedDate] = useState('');
+  const [assessmentHistory, setAssessmentHistory] = useState([]);
   const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(true);
   const [error, setError] = useState('');
@@ -140,6 +143,8 @@ export default function HealthProfilePage() {
               telegramChatId: data.telegramChatId || '',
             });
             if (data.bmi) setBmi(data.bmi);
+            if (data.lastAssessedDate) setLastAssessedDate(data.lastAssessedDate);
+            if (Array.isArray(data.assessmentHistory)) setAssessmentHistory(data.assessmentHistory);
             if (data.age || data.height || data.weight) {
               setHasExistingProfile(true);
             }
@@ -315,6 +320,29 @@ export default function HealthProfilePage() {
       const calculatedBmi = calculateBMI(parsedWeight, parsedHeight);
 
       const cleanName = (form.displayName || '').trim() || userProfile?.name || currentUser.displayName || (currentUser.email ? currentUser.email.split('@')[0] : 'FitBite Client');
+      const todayDate = getTodayMYT();
+      const { weekStartDate } = getWeekBoundsMYT(todayDate);
+      const liveAssess = assessHealthProfile({
+        age: parsedAge,
+        gender: form.gender,
+        height: parsedHeight,
+        weight: parsedWeight,
+        bmi: calculatedBmi || bmi,
+        activityLevel: form.activityLevel || 'moderate',
+        goal: form.goal || 'maintain',
+      });
+      const nextHistory = [
+        {
+          assessedDate: todayDate,
+          weekStartDate,
+          weight: parsedWeight,
+          height: parsedHeight,
+          bmi: calculatedBmi || bmi,
+          bmiCategory: liveAssess.bmiCategory,
+          ageAppropriateStatus: liveAssess.ageAppropriateStatus,
+        },
+        ...(assessmentHistory || []).filter((h) => h.weekStartDate !== weekStartDate),
+      ].slice(0, 24);
 
       const profileData = {
         displayName: cleanName,
@@ -322,6 +350,8 @@ export default function HealthProfilePage() {
         gender: form.gender,
         height: parsedHeight,
         weight: parsedWeight,
+        activityLevel: form.activityLevel || 'moderate',
+        goal: form.goal || 'maintain',
         bmi: calculatedBmi || bmi,
         medicalConditions: form.medicalConditions,
         allergies: form.allergies,
@@ -329,8 +359,13 @@ export default function HealthProfilePage() {
         dailyCalorieTarget: form.dailyCalorieTarget ? parseInt(form.dailyCalorieTarget, 10) : null,
         mealTimes: form.mealTimes || { ...DEFAULT_MEAL_TIMES },
         telegramChatId: form.telegramChatId ? form.telegramChatId.trim() : '',
+        lastAssessedDate: todayDate,
+        lastAssessedWeek: weekStartDate,
+        assessmentHistory: nextHistory,
         updatedAt: new Date().toISOString(),
       };
+      setLastAssessedDate(todayDate);
+      setAssessmentHistory(nextHistory);
 
       // Always persist to localStorage first so changes take effect immediately
       localStorage.setItem(`fitbite_healthProfile_${currentUser.uid}`, JSON.stringify(profileData));
@@ -736,16 +771,26 @@ export default function HealthProfilePage() {
         {/* Phase 1: .health-profile-bmi-sticky for responsive sticky behaviour */}
         <div className="health-profile-bmi-sticky" style={{ position: 'sticky', top: '2rem' }}>
           <div className="card">
-            <h3 className="card-title" style={{ marginBottom: '1rem' }}>BMI Calculator</h3>
+            <h3 className="card-title" style={{ marginBottom: '1rem' }}>Latest BMI &amp; Assessment</h3>
             {bmi ? (
               <div className="bmi-meter">
                 <div className={`bmi-value ${bmiClass}`}>{bmi}</div>
                 <div style={{ marginTop: '0.5rem' }}>
                   <span className={`bmi-category ${bmiClass}`}>{bmiCategory}</span>
                 </div>
-                <div style={{ marginTop: '1rem', fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)', lineHeight: 1.5 }}>
+                {form.age && (
+                  <div style={{ marginTop: '0.5rem', fontSize: '0.75rem', color: '#166534', background: '#F0FDF4', padding: '0.45rem 0.6rem', borderRadius: '8px', lineHeight: 1.4 }}>
+                    {assessHealthProfile({ age: form.age, weight: form.weight, height: form.height, bmi }).ageAppropriateStatus}
+                  </div>
+                )}
+                <div style={{ marginTop: '0.85rem', fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)', lineHeight: 1.5 }}>
                   <div>Height: {form.height} cm</div>
-                  <div>Weight: {form.weight} kg</div>
+                  <div>Latest Weight: {form.weight} kg</div>
+                  {lastAssessedDate && (
+                    <div style={{ marginTop: '0.25rem', fontWeight: 600, color: '#065F46' }}>
+                      Last Assessed: {formatShortDate(lastAssessedDate)}
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (

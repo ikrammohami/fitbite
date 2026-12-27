@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { db } from '../firebase';
 import { getActiveMealWindow, getTodayMYT, isMealVerifiedToday } from '../utils/mealSchedule';
+import { getWeekBoundsMYT, isWeeklyReassessmentDue } from '../utils/weeklyMealPlanService';
 
 function timeAgo(ts) {
   if (!ts) return '';
@@ -48,16 +49,36 @@ export default function NotificationBell() {
       if (role !== 'client') return base;
       const today = getTodayMYT();
       const healthProfileRaw = localStorage.getItem(`fitbite_healthProfile_${currentUser.uid}`);
+      let parsedProfile = null;
       let mealTimes;
       try {
-        mealTimes = healthProfileRaw ? JSON.parse(healthProfileRaw)?.mealTimes : undefined;
+        parsedProfile = healthProfileRaw ? JSON.parse(healthProfileRaw) : null;
+        mealTimes = parsedProfile?.mealTimes;
       } catch (e) { }
 
+      let list = [...base];
+
+      // Weekly Monday Health Reassessment notification (clients with existing profile)
+      const { weekStartDate } = getWeekBoundsMYT(today);
+      if (parsedProfile && isWeeklyReassessmentDue(parsedProfile, weekStartDate)) {
+        const weeklyNotif = {
+          id: `weekly_reassess_${weekStartDate}`,
+          title: 'Weekly Health Update Due',
+          message: 'New week started! Update your latest weight & review your health profile in Meal Planner before generating this week’s plan.',
+          type: 'weekly_reassessment',
+          read: false,
+          createdAt: new Date().toISOString(),
+        };
+        if (!list.some((n) => n.id === weeklyNotif.id)) {
+          list = [weeklyNotif, ...list];
+        }
+      }
+
       const window = getActiveMealWindow(mealTimes);
-      if (!window) return base;
+      if (!window) return list;
 
       const alreadyVerified = isMealVerifiedToday(currentUser.uid, today, window.mealType);
-      if (alreadyVerified) return base;
+      if (alreadyVerified) return list;
 
       // Build a transient check-in notification (not stored to localStorage)
       const mealEmoji = { Breakfast: '', Lunch: '', Snack: '', Dinner: '' }[window.mealType] || '';
@@ -71,8 +92,8 @@ export default function NotificationBell() {
       };
 
       // Prepend only if not already there
-      const alreadyIn = base.some(n => n.id === checkInNotif.id);
-      return alreadyIn ? base : [checkInNotif, ...base];
+      const alreadyIn = list.some(n => n.id === checkInNotif.id);
+      return alreadyIn ? list : [checkInNotif, ...list];
     }
 
     setNotifs(buildMergedNotifs(local));
@@ -82,6 +103,7 @@ export default function NotificationBell() {
       setNotifs(buildMergedNotifs(latestLocal));
     }
     window.addEventListener('fitbite:adherence-updated', onAdherenceUpdated);
+    window.addEventListener('fitbite:health-profile-updated', onAdherenceUpdated);
 
     // Re-check active meal window every 30s so notifications appear live at meal time
     const mealTimer = setInterval(onAdherenceUpdated, 30_000);
@@ -116,6 +138,7 @@ export default function NotificationBell() {
       return () => {
         clearInterval(mealTimer);
         window.removeEventListener('fitbite:adherence-updated', onAdherenceUpdated);
+        window.removeEventListener('fitbite:health-profile-updated', onAdherenceUpdated);
         unsub();
       };
     } catch (e) {
@@ -123,6 +146,7 @@ export default function NotificationBell() {
       return () => {
         clearInterval(mealTimer);
         window.removeEventListener('fitbite:adherence-updated', onAdherenceUpdated);
+        window.removeEventListener('fitbite:health-profile-updated', onAdherenceUpdated);
       };
     }
   }, [currentUser]);

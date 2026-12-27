@@ -8,6 +8,8 @@ import { getBMICategory } from '../../utils/recommendationEngine';
 import { getWeeklyAdherenceScore, getTodayMYT } from '../../utils/mealSchedule';
 import { TELEGRAM_LINKED_EVENT } from '../../utils/telegramLink';
 import { syncAndGetFoodCatalog } from '../../utils/foodCatalogSync';
+import { formatShortDate, getWeekBoundsMYT, isWeeklyReassessmentDue } from '../../utils/weeklyMealPlanService';
+import WeeklyReassessmentModal from '../../components/WeeklyReassessmentModal';
 import BBNavbar from '../../components/BBNavbar';
 
 /* Slideshow images (served from /public/images/) */
@@ -355,6 +357,7 @@ export default function ClientDashboard() {
   const [refreshTick, setRefreshTick] = useState(0);
   const [adherence, setAdherence] = useState(null);
   const [totalFoodsCount, setTotalFoodsCount] = useState(23);
+  const [reassessOpen, setReassessOpen] = useState(false);
 
   // Re-run whenever the user navigates back to this page
   useEffect(() => {
@@ -484,6 +487,45 @@ export default function ClientDashboard() {
         totalFoodsCount={totalFoodsCount}
         currentUser={currentUser}
       />
+
+      {currentUser?.uid && healthProfile && isWeeklyReassessmentDue(healthProfile) && (
+        <section style={{ padding: '1rem 1.5rem 0', maxWidth: '900px', margin: '0 auto', width: '100%', boxSizing: 'border-box' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem', padding: '0.9rem 1.15rem', borderRadius: '14px', background: 'linear-gradient(135deg, #ECFDF5 0%, #F0FDF4 100%)', border: '1px solid #86EFAC' }}>
+            <div>
+              <div style={{ fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#15803D' }}>
+                Weekly Health Reassessment · Week of {formatShortDate(getWeekBoundsMYT().weekStartDate)}
+              </div>
+              <div style={{ fontSize: '0.9rem', color: '#14532D', fontWeight: 600, marginTop: '0.15rem' }}>
+                New week started! Update your latest weight &amp; review your health profile before generating this week&apos;s meal plan.
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => setReassessOpen(true)}
+              style={{ whiteSpace: 'nowrap' }}
+            >
+              Update Weekly Health Info →
+            </button>
+          </div>
+        </section>
+      )}
+
+      {reassessOpen && currentUser?.uid && (
+        <WeeklyReassessmentModal
+          uid={currentUser.uid}
+          healthProfile={healthProfile}
+          showGenerateCta={true}
+          onClose={() => setReassessOpen(false)}
+          onSaved={(updatedProf, opts) => {
+            setHealthProfile(updatedProf);
+            setReassessOpen(false);
+            if (opts?.triggerGenerate) {
+              navigate('/meal-plan?generateWeekly=true');
+            }
+          }}
+        />
+      )}
 
       {currentUser?.uid && !healthProfile?.telegramChatId && (
         <section style={{ padding: '1rem 1.5rem 0', maxWidth: '900px', margin: '0 auto', width: '100%', boxSizing: 'border-box' }}>

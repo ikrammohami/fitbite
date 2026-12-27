@@ -37,13 +37,25 @@ import { syncAndGetFoodCatalog } from '../../utils/foodCatalogSync';
 import LoginPromptBanner from '../../components/LoginPromptBanner';
 import MealCheckInModal from '../../components/MealCheckInModal';
 import Pagination from '../../components/Pagination';
+import WeeklyReassessmentModal from '../../components/WeeklyReassessmentModal';
 import {
   generateAutomatedMealPlan,
+  generateAdaptiveWeeklyMealPlan,
+  getSuitableReplacementFoods,
+  replaceMealInPlan,
   swapSingleMeal,
   PLAN_FOCUS_OPTIONS,
   MEAL_DATABASE,
 } from '../../utils/mealPlanGenerator';
-import { calculateCalorieTarget, evaluateFood } from '../../utils/recommendationEngine';
+import { assessHealthProfile, calculateCalorieTarget, evaluateFood } from '../../utils/recommendationEngine';
+import {
+  formatShortDate,
+  getWeekBoundsMYT,
+  isWeeklyReassessmentDue,
+  loadUserWeeklyMealPlans,
+  saveNewWeeklyMealPlanVersion,
+  updateActiveWeeklyMealPlan,
+} from '../../utils/weeklyMealPlanService';
 import { TELEGRAM_LINKED_EVENT } from '../../utils/telegramLink';
 import { exportMealPlanPDF } from '../../utils/pdfExport';
 import {
@@ -190,6 +202,19 @@ export default function MealPlannerPage() {
   const [appliedSuccess, setAppliedSuccess] = useState(false);
   const [planConfirmed, setPlanConfirmed] = useState(false);
   const [autoSubTab, setAutoSubTab] = useState('today');
+  const [selectedDayTab, setSelectedDayTab] = useState(() => {
+    const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const mytNow = new Date(Date.now() + 8 * 60 * 60 * 1000);
+    return dayNames[mytNow.getUTCDay()] || 'Monday';
+  });
+
+  // Adaptive Weekly Meal Planning state
+  const [historyPlans, setHistoryPlans] = useState([]);
+  const [expandedHistoryId, setExpandedHistoryId] = useState(null);
+  const [reassessModalOpen, setReassessModalOpen] = useState(false);
+  const [regenerateConfirmOpen, setRegenerateConfirmOpen] = useState(false);
+  const [replaceModalTarget, setReplaceModalTarget] = useState(null); // { dayName, mealType, currentMeal }
+  const [generatingWeekly, setGeneratingWeekly] = useState(false);
   useEffect(() => {
     if (currentUser?.uid) {
       localStorage.setItem(`fitbite_checkedGrocery_${currentUser.uid}`, JSON.stringify(checkedGrocery));
@@ -360,28 +385,32 @@ export default function MealPlannerPage() {
 
       if (active) {
         setHealthProfile(profile);
-        const userTargetCal = profile?.dailyCalorieTarget ? parseInt(profile.dailyCalorieTarget, 10) : 2000;
+        const assessed = profile ? assessHealthProfile(profile) : null;
+        const userTargetCal = profile?.dailyCalorieTarget
+          ? parseInt(profile.dailyCalorieTarget, 10)
+          : (assessed?.recommendedCalories || 2000);
         setTargetCalories(userTargetCal);
 
-        // Load saved auto-plan from localStorage if available; otherwise generate initial plan
-        let initialAuto = null;
+        // Load saved weekly meal plans (Active + History) from Firestore & local cache.
+        // IMPORTANT: Do NOT auto-generate a new meal plan automatically on every app open!
         if (currentUser?.uid) {
-          try {
-            const savedAuto = JSON.parse(localStorage.getItem(`fitbite_autoPlan_${currentUser.uid}`) || 'null');
-            if (savedAuto?.days?.length > 0) initialAuto = savedAuto;
-          } catch { }
-        }
-        if (!initialAuto) {
-          initialAuto = generateAutomatedMealPlan({
-            healthProfile: profile || {},
-            focus: 'balanced',
-            targetCalories: userTargetCal,
-          });
-          if (currentUser?.uid) {
-            localStorage.setItem(`fitbite_autoPlan_${currentUser.uid}`, JSON.stringify(initialAuto));
+          const loadedWeekly = await loadUserWeeklyMealPlans(currentUser.uid);
+          if (active) {
+            if (loadedWeekly.activePlan) {
+              setAutoPlan(loadedWeekly.activePlan);
+              setHistoryPlans(loadedWeekly.historyPlans || []);
+            } else {
+              // Preserve any legacy pre-existing saved plan without silently generating a new one
+              let legacySaved = null;
+              try {
+                const rawLegacy = JSON.parse(localStorage.getItem(`fitbite_autoPlan_${currentUser.uid}`) || 'null');
+                if (rawLegacy?.days?.length > 0) legacySaved = rawLegacy;
+              } catch { }
+              setAutoPlan(legacySaved);
+              setHistoryPlans(loadedWeekly.historyPlans || []);
+            }
           }
         }
-        setAutoPlan(initialAuto);
       }
 
       // 2. Load past consultation requests
@@ -655,37 +684,111 @@ export default function MealPlannerPage() {
 
   function handleSwapMeal(dayName, mealType) {
     if (!autoPlan) return;
+    const currentMeal = autoPlan.days?.find((d) => d.day === dayName)?.meals?.[mealType] || null;
+    setReplaceModalTarget({ dayName, mealType, currentMeal });
+  }
+
+  async function handleSelectReplacementFood(replacementFood) {
+    if (!autoPlan || !replaceModalTarget) return;
+    const { dayName, mealType } = replaceModalTarget;
+    const updated = replaceMealInPlan({
+      currentPlan: autoPlan,
+      dayName,
+      mealType,
+      replacementFood,
+    });
+    setAutoPlan(updated);
+    setPlanConfirmed(false);
+    setReplaceModalTarget(null);
+    if (currentUser?.uid) {
+      await updateActiveWeeklyMealPlan(currentUser.uid, updated);
+    }
+    setLogToast(`Replaced ${dayName} ${mealType} with "${replacementFood.name}"!`);
+    setTimeout(() => setLogToast(''), 3500);
+  }
+
+  async function handleQuickShuffleReplacement() {
+    if (!autoPlan || !replaceModalTarget) return;
+    const { dayName, mealType } = replaceModalTarget;
     const updated = swapSingleMeal({
       currentPlan: autoPlan,
       dayName,
       mealType,
       healthProfile: healthProfile || {},
+      databaseFoods: foods || [],
     });
     setAutoPlan(updated);
     setPlanConfirmed(false);
+    setReplaceModalTarget(null);
     if (currentUser?.uid) {
-      localStorage.setItem(`fitbite_autoPlan_${currentUser.uid}`, JSON.stringify(updated));
+      await updateActiveWeeklyMealPlan(currentUser.uid, updated);
     }
-    setLogToast(`Swapped ${dayName} ${mealType}!`);
-    setTimeout(() => setLogToast(''), 3000);
+    setLogToast(`Replaced ${dayName} ${mealType} with another suitable Food Database option!`);
+    setTimeout(() => setLogToast(''), 3500);
+  }
+
+  async function executeWeeklyPlanGeneration(profileOverride = null) {
+    if (!currentUser?.uid) {
+      setLoginModalOpen(true);
+      return;
+    }
+    const activeProfile = profileOverride || healthProfile || {};
+    const { weekStartDate, weekEndDate } = getWeekBoundsMYT();
+    setGeneratingWeekly(true);
+    try {
+      const catalog = (foods && foods.length > 0) ? foods : syncAndGetFoodCatalog();
+      const assessed = assessHealthProfile(activeProfile);
+      const effectiveTarget = parseInt(targetCalories, 10) || assessed.recommendedCalories || 2000;
+
+      const generated = generateAdaptiveWeeklyMealPlan({
+        healthProfile: activeProfile,
+        focus: planFocus,
+        targetCalories: effectiveTarget,
+        databaseFoods: catalog,
+        evaluateFn: evaluateFood,
+      });
+
+      const savedResult = await saveNewWeeklyMealPlanVersion({
+        uid: currentUser.uid,
+        generatedPlan: generated,
+        healthProfile: activeProfile,
+        weekStartDate,
+        weekEndDate,
+      });
+
+      setAutoPlan(savedResult.activePlan);
+      setHistoryPlans(savedResult.historyPlans || []);
+      setCheckedGrocery({});
+      setAppliedSuccess(false);
+      setPlanConfirmed(false);
+      setRegenerateConfirmOpen(false);
+      setLogToast(`Generated new 7-Day Weekly Meal Plan (${formatShortDate(weekStartDate)} – ${formatShortDate(weekEndDate)}) from the Food Database!`);
+      setTimeout(() => setLogToast(''), 4500);
+    } finally {
+      setGeneratingWeekly(false);
+    }
   }
 
   function handleGenerateNewAutoPlan() {
-    const generated = generateAutomatedMealPlan({
-      healthProfile: healthProfile || {},
-      focus: planFocus,
-      targetCalories: parseInt(targetCalories, 10) || 2000,
-      databaseFoods: foods || [],
-    });
-    setAutoPlan(generated);
-    setCheckedGrocery({});
-    setAppliedSuccess(false);
-    setPlanConfirmed(false);
-    setLogToast(`Regenerated new 7-Day ${planFocus.replace('-', ' ')} meal plan! Click "Confirm Meal Plan" to send it to Telegram.`);
-    setTimeout(() => setLogToast(''), 4000);
-    if (currentUser?.uid) {
-      localStorage.setItem(`fitbite_autoPlan_${currentUser.uid}`, JSON.stringify(generated));
+    if (!currentUser?.uid) {
+      setLoginModalOpen(true);
+      return;
     }
+    const { weekStartDate } = getWeekBoundsMYT();
+
+    // Rule 1: Prompt user to confirm/update weekly health info at the start of a new week before generating
+    if (healthProfile && isWeeklyReassessmentDue(healthProfile, weekStartDate)) {
+      setReassessModalOpen(true);
+      return;
+    }
+
+    // Rule 2: Prevent duplicate meal plan generation for the same week unless explicitly confirmed
+    if (autoPlan && autoPlan.weekStartDate === weekStartDate) {
+      setRegenerateConfirmOpen(true);
+      return;
+    }
+
+    executeWeeklyPlanGeneration();
   }
 
   async function handleConfirmAndSendTelegram() {
@@ -1204,13 +1307,106 @@ export default function MealPlannerPage() {
 
       {plannerMode === 'auto' && Boolean(healthProfile && (healthProfile.weight || healthProfile.height || healthProfile.dailyCalorieTarget || healthProfile.calorieTarget)) && (
         <div>
+          {/* Weekly Monday Health Reassessment Banner / Status Strip */}
+          {(() => {
+            const { weekStartDate, weekEndDate } = getWeekBoundsMYT();
+            const due = isWeeklyReassessmentDue(healthProfile, weekStartDate);
+            const assessed = assessHealthProfile(healthProfile);
+            return due ? (
+              <div
+                role="alert"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '0.85rem',
+                  padding: '1rem 1.25rem',
+                  marginBottom: '1.15rem',
+                  borderRadius: '14px',
+                  background: 'linear-gradient(135deg, #ECFDF5 0%, #FEF3C7 100%)',
+                  border: '1.5px solid #10B981',
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: '0.73rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#065F46' }}>
+                    Monday Weekly Health Reassessment Due · {formatShortDate(weekStartDate)} – {formatShortDate(weekEndDate)}
+                  </div>
+                  <div style={{ fontSize: '0.92rem', fontWeight: 700, color: '#14532D', marginTop: '0.15rem' }}>
+                    Review &amp; update your latest weight ({healthProfile.weight} kg → ?) and health restrictions before generating this week&apos;s adaptive meal plan.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  id="open-weekly-reassess-btn"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => setReassessModalOpen(true)}
+                  style={{ whiteSpace: 'nowrap' }}
+                >
+                  Update Weekly Health Info →
+                </button>
+              </div>
+            ) : (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '0.75rem',
+                  padding: '0.75rem 1.1rem',
+                  marginBottom: '1.1rem',
+                  borderRadius: '12px',
+                  background: '#F0FDF4',
+                  border: '1px solid #BBF7D0',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', fontSize: '0.84rem', color: '#14532D' }}>
+                  <span className="badge badge-success" style={{ fontWeight: 700 }}>
+                    Week Assessed ✓
+                  </span>
+                  <span>
+                    <strong>Latest Weight:</strong> {healthProfile.weight} kg
+                  </span>
+                  <span>·</span>
+                  <span>
+                    <strong>Latest BMI:</strong> {assessed.bmi} ({assessed.ageAppropriateStatus})
+                  </span>
+                  {healthProfile.lastAssessedDate && (
+                    <>
+                      <span>·</span>
+                      <span style={{ color: '#166534' }}>
+                        Updated {formatShortDate(healthProfile.lastAssessedDate)}
+                      </span>
+                    </>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs"
+                  onClick={() => setReassessModalOpen(true)}
+                  style={{ fontWeight: 700, color: '#15803D' }}
+                >
+                  Review / Update Weight
+                </button>
+              </div>
+            );
+          })()}
+
           {/* Controls Hero */}
           <div className="auto-plan-hero">
             <div className="auto-plan-hero-header">
               <div className="auto-plan-title-wrap">
-                <h2>Automated 7-Day Meal Plan</h2>
-                <p>
-                  Engineered automatically from your Health Profile. Excludes your allergens and respects medical conditions.
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <h2 style={{ margin: 0 }}>Adaptive Weekly Meal Plan</h2>
+                  {autoPlan && (
+                    <span className="badge badge-success" style={{ fontSize: '0.72rem', fontWeight: 700 }}>
+                      Active Plan {autoPlan.weekStartDate ? `· ${formatShortDate(autoPlan.weekStartDate)} – ${formatShortDate(autoPlan.weekEndDate)}` : ''}
+                    </span>
+                  )}
+                </div>
+                <p style={{ marginTop: '0.3rem' }}>
+                  Personalized 7-day schedule using verified Food Database items evaluated against your latest BMI, dietary preferences, medical conditions, and restrictions.
                 </p>
               </div>
               <div className="auto-plan-actions">
@@ -1219,7 +1415,8 @@ export default function MealPlannerPage() {
                   id="export-pdf-btn"
                   className="btn btn-primary"
                   onClick={handleExportAutoPlanPDF}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', background: '#059669', borderColor: '#059669' }}
+                  disabled={!autoPlan}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', background: '#059669', borderColor: '#059669', opacity: autoPlan ? 1 : 0.55 }}
                 >
                   <Download size={16} />
                   <span>Download / Print PDF</span>
@@ -1229,13 +1426,13 @@ export default function MealPlannerPage() {
                   id="confirm-telegram-btn"
                   className="btn btn-primary"
                   onClick={handleConfirmAndSendTelegram}
-                  disabled={planConfirmed}
+                  disabled={!autoPlan || planConfirmed}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: '0.5rem',
-                    opacity: planConfirmed ? 0.65 : 1,
-                    cursor: planConfirmed ? 'not-allowed' : 'pointer',
+                    opacity: !autoPlan || planConfirmed ? 0.65 : 1,
+                    cursor: !autoPlan || planConfirmed ? 'not-allowed' : 'pointer',
                   }}
                 >
                   <CheckCircle size={16} />
@@ -1347,13 +1544,45 @@ export default function MealPlannerPage() {
                 id="regenerate-plan-btn"
                 className="btn btn-primary"
                 onClick={handleGenerateNewAutoPlan}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', height: '42px' }}
+                disabled={generatingWeekly}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', height: '42px', whiteSpace: 'nowrap' }}
               >
                 <RefreshCw size={15} />
-                <span>Regenerate</span>
+                <span>{generatingWeekly ? 'Generating...' : autoPlan ? 'Generate Weekly Meal Plan' : 'Generate Weekly Meal Plan'}</span>
               </button>
             </div>
           </div>
+
+          {/* Empty State when no plan generated yet (never silently auto-generated on open) */}
+          {!autoPlan && (
+            <div className="card" style={{ padding: '2.25rem 1.5rem', textAlign: 'center', marginBottom: '1.5rem', border: '1.5px dashed #86EFAC', background: '#F0FDF4' }}>
+              <Calendar size={36} color="#15803D" style={{ marginBottom: '0.5rem' }} />
+              <h3 style={{ margin: '0 0 0.4rem', color: '#14532D', fontSize: '1.15rem' }}>
+                Ready to Generate This Week&apos;s Personalized Meal Plan
+              </h3>
+              <p style={{ maxWidth: 540, margin: '0 auto 1.15rem', color: '#374151', fontSize: '0.9rem', lineHeight: 1.55 }}>
+                Confirm your latest weekly weight &amp; health profile, then click <strong>Generate Weekly Meal Plan</strong> to create a 7-day schedule using verified Food Database meals.
+              </p>
+              <div style={{ display: 'flex', justifyContent: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setReassessModalOpen(true)}
+                >
+                  Review Health Info
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleGenerateNewAutoPlan}
+                  disabled={generatingWeekly}
+                >
+                  <Sparkles size={15} style={{ marginRight: 5 }} />
+                  {generatingWeekly ? 'Generating...' : 'Generate Weekly Meal Plan'}
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Macro Stats Bar */}
           {autoPlan?.weeklyStats && (
@@ -1380,20 +1609,211 @@ export default function MealPlannerPage() {
           {/* Sub-tabs to avoid long scrolling */}
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
             {[
-              { id: 'today', label: "Today's Meals" },
-              { id: 'week', label: '7-Day Schedule' },
-              { id: 'grocery', label: 'Grocery List' },
-            ].map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                className={`btn btn-sm ${autoSubTab === t.id ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={() => setAutoSubTab(t.id)}
-              >
-                {t.label}
-              </button>
-            ))}
+              { id: 'today', label: "Today's Meals", hideWhenEmpty: true },
+              { id: 'dayByDay', label: 'Day-by-Day View', hideWhenEmpty: true },
+              { id: 'week', label: '7-Day Schedule', hideWhenEmpty: true },
+              { id: 'grocery', label: 'Grocery List', hideWhenEmpty: true },
+              { id: 'history', label: `Plan History${historyPlans.length > 0 ? ` (${historyPlans.length})` : ''}`, hideWhenEmpty: false },
+            ]
+              .filter((t) => Boolean(autoPlan) || !t.hideWhenEmpty)
+              .map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={`btn btn-sm ${autoSubTab === t.id ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => setAutoSubTab(t.id)}
+                >
+                  {t.label}
+                </button>
+              ))}
           </div>
+
+          {/* Day-by-Day View */}
+          {autoSubTab === 'dayByDay' && autoPlan?.days && (() => {
+            const activeDayObj = autoPlan.days.find((d) => d.day === selectedDayTab) || autoPlan.days[0];
+            return (
+              <div className="card" style={{ marginBottom: '1.5rem' }}>
+                <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginBottom: '1.1rem', paddingBottom: '0.85rem', borderBottom: '1px solid var(--color-border)' }}>
+                  {DAYS.map((day) => (
+                    <button
+                      key={day}
+                      type="button"
+                      className={`btn btn-xs ${selectedDayTab === day ? 'btn-primary' : 'btn-secondary'}`}
+                      onClick={() => setSelectedDayTab(day)}
+                    >
+                      {day}
+                    </button>
+                  ))}
+                </div>
+                {activeDayObj && (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '1rem' }}>
+                      <div>
+                        <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800, color: '#1B4332' }}>
+                          {activeDayObj.day} Meal Details
+                        </h3>
+                        <span style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
+                          Protein: {activeDayObj.totals?.protein || 0}g · Carbs: {activeDayObj.totals?.carbs || 0}g · Fat: {activeDayObj.totals?.fat || 0}g
+                        </span>
+                      </div>
+                      <span className="badge badge-success" style={{ fontSize: '0.82rem', fontWeight: 700 }}>
+                        Day Total: {activeDayObj.totals?.calories || 0} kcal
+                      </span>
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '0.85rem' }}>
+                      {MEAL_TYPES.map((type) => {
+                        const m = activeDayObj.meals?.[type];
+                        const statusLabel = m?.suitabilityStatus === 'caution' ? 'Caution' : 'Recommended';
+                        const badgeCls = m?.suitabilityStatus === 'caution' ? 'badge-warning' : 'badge-success';
+                        return (
+                          <div key={type} style={{ background: '#FAFAFA', border: '1px solid var(--color-border)', borderRadius: '12px', padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem' }}>
+                              <span className="auto-meal-tag">{type}</span>
+                              {m?.name && (
+                                <span className={`badge ${badgeCls}`} style={{ fontSize: '0.68rem' }}>
+                                  {statusLabel}{m?.suitabilityScore ? ` (${m.suitabilityScore})` : ''}
+                                </span>
+                              )}
+                            </div>
+                            <div style={{ fontWeight: 700, fontSize: '0.92rem', color: 'var(--color-text)', lineHeight: 1.35 }}>
+                              {m?.name || '—'}
+                            </div>
+                            {m?.name && (
+                              <div style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)' }}>
+                                <strong>{m.calories} kcal</strong> · P: {m.protein}g · C: {m.carbs}g · F: {m.fat}g
+                                {m.servings ? ` · ${m.servings}` : ''}
+                              </div>
+                            )}
+                            {m?.name && (
+                              <div style={{ display: 'flex', gap: '0.35rem', marginTop: 'auto', paddingTop: '0.45rem', flexWrap: 'wrap' }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-primary btn-xs"
+                                  onClick={() => handleLogMealToIntake(m, type)}
+                                  style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '0.25rem' }}
+                                >
+                                  <BookOpen size={11} /> + Log
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-xs"
+                                  onClick={() => handleSwapMeal(activeDayObj.day, type)}
+                                  title={`Replace ${type} with another suitable Food Database item`}
+                                >
+                                  <RefreshCw size={11} style={{ marginRight: 3 }} /> Replace
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-xs"
+                                  onClick={() => setWhyModal(getMealExplanation(m.name, m))}
+                                >
+                                  Why?
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Previous Weekly Meal Plan History Tab */}
+          {autoSubTab === 'history' && (
+            <div className="card" style={{ marginBottom: '1.5rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '1rem' }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800, color: '#1B4332' }}>
+                    Weekly Meal Plan History
+                  </h3>
+                  <p style={{ margin: '0.2rem 0 0', fontSize: '0.82rem', color: 'var(--color-text-muted)' }}>
+                    Previous weekly meal plans are preserved automatically with the exact health profile snapshot used at generation time.
+                  </p>
+                </div>
+                {autoPlan && (
+                  <span className="badge badge-success" style={{ fontSize: '0.75rem' }}>
+                    Current Active Week: {autoPlan.weekStartDate ? `${formatShortDate(autoPlan.weekStartDate)} – ${formatShortDate(autoPlan.weekEndDate)}` : 'Active'}
+                  </span>
+                )}
+              </div>
+
+              {historyPlans.length === 0 ? (
+                <div style={{ padding: '2rem 1rem', textAlign: 'center', color: 'var(--color-text-muted)', fontSize: '0.9rem', background: '#F9FAFB', borderRadius: '10px' }}>
+                  No archived previous weekly plans yet. Each time you generate a new week&apos;s plan, your earlier week is safely archived here without being overwritten.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                  {historyPlans.map((hp) => {
+                    const snap = hp.healthProfileSnapshot || {};
+                    const isExpanded = expandedHistoryId === hp.id;
+                    return (
+                      <div key={hp.id} style={{ border: '1px solid var(--color-border)', borderRadius: '12px', padding: '1rem', background: '#FFFFFF' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.75rem' }}>
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                              <strong style={{ fontSize: '0.95rem', color: '#111827' }}>
+                                Week of {formatShortDate(hp.weekStartDate)} – {formatShortDate(hp.weekEndDate)}
+                              </strong>
+                              <span className="badge" style={{ background: '#F3F4F6', color: '#374151', fontSize: '0.7rem' }}>
+                                Archived
+                              </span>
+                            </div>
+                            <div style={{ fontSize: '0.78rem', color: '#6B7280', marginTop: '0.2rem' }}>
+                              Generated: {hp.generatedDate ? new Date(hp.generatedDate).toLocaleString('en-MY') : '—'}
+                              {hp.focus ? ` · Focus: ${hp.focus}` : ''}
+                              {hp.weeklyStats?.avgCalories ? ` · Avg ${hp.weeklyStats.avgCalories} kcal/day` : ''}
+                            </div>
+                            {(snap.weight || snap.bmi) && (
+                              <div style={{ fontSize: '0.78rem', color: '#065F46', background: '#F0FDF4', padding: '0.35rem 0.65rem', borderRadius: '8px', marginTop: '0.45rem', display: 'inline-block' }}>
+                                <strong>Health Snapshot:</strong>{' '}
+                                {snap.weight ? `${snap.weight} kg` : ''}{' '}
+                                {snap.bmi ? `· BMI ${snap.bmi} (${snap.ageAppropriateStatus || snap.bmiCategory || ''})` : ''}
+                                {snap.medicalConditions?.length > 0 ? ` · Conditions: ${snap.medicalConditions.join(', ')}` : ''}
+                                {snap.allergies?.length > 0 ? ` · Restrictions: ${snap.allergies.join(', ')}` : ''}
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-xs"
+                            onClick={() => setExpandedHistoryId(isExpanded ? null : hp.id)}
+                          >
+                            {isExpanded ? 'Hide Meals' : 'View 7-Day Meals'}
+                          </button>
+                        </div>
+
+                        {isExpanded && Array.isArray(hp.days || hp.dailyMeals) && (
+                          <div style={{ marginTop: '0.9rem', paddingTop: '0.9rem', borderTop: '1px solid var(--color-border)', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.65rem' }}>
+                            {(hp.days || hp.dailyMeals).map((dObj) => (
+                              <div key={dObj.day} style={{ background: '#F9FAFB', border: '1px solid #E5E7EB', borderRadius: '10px', padding: '0.7rem' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700, fontSize: '0.84rem', color: '#1B4332', marginBottom: '0.4rem' }}>
+                                  <span>{dObj.day}</span>
+                                  <span>{dObj.totals?.calories || 0} kcal</span>
+                                </div>
+                                {MEAL_TYPES.map((mt) => {
+                                  const m = dObj.meals?.[mt];
+                                  return (
+                                    <div key={mt} style={{ fontSize: '0.76rem', marginBottom: '0.28rem', lineHeight: 1.35 }}>
+                                      <strong style={{ color: '#374151' }}>{mt}:</strong>{' '}
+                                      <span style={{ color: '#4B5563' }}>{m?.name || '—'}</span>{' '}
+                                      {m?.calories ? <span style={{ color: '#6B7280' }}>({m.calories} kcal)</span> : null}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Today's Meals Spotlight */}
           {autoSubTab === 'today' && (() => {
@@ -2042,6 +2462,148 @@ export default function MealPlannerPage() {
           </div>
         </div>
       )}
+
+      {/* Weekly Monday Health Reassessment Modal */}
+      {reassessModalOpen && currentUser?.uid && (
+        <WeeklyReassessmentModal
+          uid={currentUser.uid}
+          healthProfile={healthProfile}
+          showGenerateCta={true}
+          onClose={() => setReassessModalOpen(false)}
+          onSaved={(updatedProf, opts) => {
+            setHealthProfile(updatedProf);
+            const assessed = assessHealthProfile(updatedProf);
+            setTargetCalories(updatedProf.dailyCalorieTarget || assessed.recommendedCalories || 2000);
+            setReassessModalOpen(false);
+            if (opts?.triggerGenerate) {
+              const { weekStartDate } = getWeekBoundsMYT();
+              if (autoPlan && autoPlan.weekStartDate === weekStartDate) {
+                setRegenerateConfirmOpen(true);
+              } else {
+                executeWeeklyPlanGeneration(updatedProf);
+              }
+            } else {
+              setLogToast(`Weekly health profile updated! Latest BMI: ${updatedProf.bmi}.`);
+              setTimeout(() => setLogToast(''), 4000);
+            }
+          }}
+        />
+      )}
+
+      {/* Duplicate Same-Week Regeneration Confirmation Dialog */}
+      {regenerateConfirmOpen && (
+        <div className="confirm-dialog-overlay" onClick={() => setRegenerateConfirmOpen(false)}>
+          <div className="confirm-dialog" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 460 }}>
+            <div className="confirm-dialog-title">Regenerate This Week&apos;s Meal Plan?</div>
+            <div className="confirm-dialog-body">
+              You already have an active meal plan for this week (<strong>{formatShortDate(getWeekBoundsMYT().weekStartDate)} – {formatShortDate(getWeekBoundsMYT().weekEndDate)}</strong>).
+              <br /><br />
+              If you regenerate, your previous plan version will be safely archived in <strong>Plan History</strong> and a fresh 7-day plan will become active.
+            </div>
+            <div className="confirm-dialog-actions">
+              <button type="button" className="btn btn-ghost" onClick={() => setRegenerateConfirmOpen(false)}>
+                Keep Current Plan
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => executeWeeklyPlanGeneration()}
+                disabled={generatingWeekly}
+              >
+                {generatingWeekly ? 'Generating...' : 'Yes, Regenerate'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Replace Meal Modal (Pick from Suitable Food Database Items) */}
+      {replaceModalTarget && (() => {
+        const catalog = (foods && foods.length > 0) ? foods : syncAndGetFoodCatalog();
+        const options = getSuitableReplacementFoods({
+          mealType: replaceModalTarget.mealType,
+          healthProfile: healthProfile || {},
+          databaseFoods: catalog,
+          focus: planFocus,
+          excludeFoodName: replaceModalTarget.currentMeal?.name || '',
+          evaluateFn: evaluateFood,
+        });
+        return (
+          <div className="modal-overlay" onClick={() => setReplaceModalTarget(null)} style={{ zIndex: 1100 }}>
+            <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 560, width: '95%', maxHeight: '85vh', overflowY: 'auto' }}>
+              <div className="modal-header" style={{ borderBottom: '1px solid var(--color-border)' }}>
+                <div>
+                  <div style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--color-primary)' }}>
+                    Replace {replaceModalTarget.dayName} · {replaceModalTarget.mealType}
+                  </div>
+                  <span className="modal-title" style={{ display: 'block', marginTop: '0.15rem' }}>
+                    Choose a Suitable Food Database Alternative
+                  </span>
+                </div>
+                <button type="button" className="btn btn-ghost btn-icon" onClick={() => setReplaceModalTarget(null)} aria-label="Close">
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+                {replaceModalTarget.currentMeal?.name && (
+                  <div style={{ fontSize: '0.82rem', color: '#4B5563', background: '#F9FAFB', padding: '0.6rem 0.85rem', borderRadius: '8px' }}>
+                    Current: <strong>{replaceModalTarget.currentMeal.name}</strong> ({replaceModalTarget.currentMeal.calories} kcal)
+                  </div>
+                )}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <span style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
+                    Showing {options.length} clinically suitable Food Database options (Avoid items excluded):
+                  </span>
+                  <button type="button" className="btn btn-secondary btn-xs" onClick={handleQuickShuffleReplacement}>
+                    <RefreshCw size={11} style={{ marginRight: 4 }} /> Quick Random Swap
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: '46vh', overflowY: 'auto', paddingRight: '0.2rem' }}>
+                  {options.map((opt) => (
+                    <div
+                      key={opt.foodId || opt.name}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '0.75rem',
+                        padding: '0.7rem 0.85rem',
+                        borderRadius: '10px',
+                        border: '1px solid var(--color-border)',
+                        background: '#FFFFFF',
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                          <strong style={{ fontSize: '0.88rem', color: '#111827' }}>{opt.name}</strong>
+                          <span
+                            className={`badge ${opt.suitabilityStatus === 'caution' ? 'badge-warning' : 'badge-success'}`}
+                            style={{ fontSize: '0.68rem' }}
+                          >
+                            {opt.suitabilityStatus === 'caution' ? 'Caution' : 'Recommended'} ({opt.suitabilityScore})
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '0.76rem', color: '#6B7280', marginTop: '0.2rem' }}>
+                          {opt.calories} kcal · P: {opt.protein}g · C: {opt.carbs}g · F: {opt.fat}g · {opt.category}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-xs"
+                        onClick={() => handleSelectReplacementFood(opt)}
+                        style={{ flexShrink: 0 }}
+                      >
+                        Select
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

@@ -651,7 +651,20 @@ export function generateAutomatedMealPlan({
 /**
  * Re-rolls a single meal in an existing plan with another valid Malaysian alternative.
  */
-export function swapSingleMeal({ currentPlan, dayName, mealType, healthProfile = {} }) {
+export function swapSingleMeal({ currentPlan, dayName, mealType, healthProfile = {}, databaseFoods = [] }) {
+  if (Array.isArray(databaseFoods) && databaseFoods.length > 0) {
+    const candidates = getSuitableReplacementFoods({
+      mealType,
+      healthProfile,
+      databaseFoods,
+      excludeFoodName: currentPlan?.days?.find((d) => d.day === dayName)?.meals?.[mealType]?.name,
+    });
+    if (candidates.length > 0) {
+      const picked = candidates[Math.floor(Math.random() * Math.min(4, candidates.length))];
+      return replaceMealInPlan({ currentPlan, dayName, mealType, replacementFood: picked });
+    }
+  }
+
   if (!currentPlan?.days) return currentPlan;
 
   const allergens = healthProfile.allergies || [];
@@ -670,19 +683,165 @@ export function swapSingleMeal({ currentPlan, dayName, mealType, healthProfile =
     ? alternatives[Math.floor(Math.random() * alternatives.length)]
     : pool[0];
 
+  return replaceMealInPlan({ currentPlan, dayName, mealType, replacementFood: picked });
+}
+
+/**
+ * Normalize a verified Food Database document into a planner meal entry with groceries & evaluation.
+ */
+function normalizeDatabaseFoodForPlanner(f, evaluation) {
+  const protein = parseFloat(f.macronutrients?.protein ?? f.protein ?? 0) || 0;
+  const carbs = parseFloat(f.macronutrients?.carbs ?? f.carbs ?? 0) || 0;
+  const fat = parseFloat(f.macronutrients?.fat ?? f.fat ?? 0) || 0;
+  const calories = parseFloat(f.calories) || Math.round(protein * 4 + carbs * 4 + fat * 9) || 150;
+  const cat = f.category || 'Malaysian Dish';
+  const groceries = f.ingredients
+    ? f.ingredients
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 4)
+        .map((item) => ({
+          category:
+            cat === 'Beverages' || cat === 'Dairy'
+              ? 'Minuman & Tenusu'
+              : cat === 'Vegetables'
+                ? 'Sayur-Sayuran & Ulam'
+                : cat === 'Fruits'
+                  ? 'Buah-Buahan Tempatan'
+                  : cat === 'Protein'
+                    ? 'Protein & Ikan/Ayam'
+                    : 'Barangan Kering & Bahan Masakan',
+          item,
+        }))
+    : [{ category: cat, item: f.name }];
+
+  return {
+    foodId: f.id,
+    name: f.name,
+    calories: Math.round(calories),
+    protein: Math.round(protein * 10) / 10,
+    carbs: Math.round(carbs * 10) / 10,
+    fat: Math.round(fat * 10) / 10,
+    sodium: parseFloat(f.sodium) || 120,
+    sugar: parseFloat(f.sugar) || 0,
+    category: cat,
+    servings: f.servings || '1 serving',
+    tags: f.dietaryTags || [],
+    allergens: f.allergens || [],
+    suitabilityScore: evaluation?.score ?? 85,
+    suitabilityStatus: evaluation?.status ?? 'recommended',
+    suitabilityReasons: evaluation?.reasons || [],
+    groceries,
+  };
+}
+
+/**
+ * Determine which daily meal slots (Breakfast, Lunch, Dinner, Snack) a Food Database item fits naturally.
+ */
+function getEligibleSlotsForFood(f) {
+  const cat = (f.category || '').toLowerCase();
+  const name = (f.name || '').toLowerCase();
+  const cals = parseFloat(f.calories) || 0;
+
+  const slots = new Set();
+  if (cat.includes('snack') || cat.includes('fruit') || cat.includes('beverage') || cat.includes('dairy')) {
+    slots.add('Snack');
+  }
+  if (
+    cat.includes('dairy') ||
+    name.includes('telur') ||
+    name.includes('bubur') ||
+    name.includes('capati') ||
+    name.includes('mee hoon') ||
+    name.includes('ubi') ||
+    name.includes('popia') ||
+    name.includes('pisang') ||
+    name.includes('soya') ||
+    (cat.includes('carbohydrate') && cals <= 330)
+  ) {
+    slots.add('Breakfast');
+  }
+  if (cat.includes('protein') || cat.includes('carbohydrate') || cat.includes('vegetable')) {
+    slots.add('Lunch');
+    slots.add('Dinner');
+  }
+  if (slots.size === 0) {
+    slots.add('Lunch');
+    slots.add('Dinner');
+  }
+  return Array.from(slots);
+}
+
+/**
+ * Return suitable replacement foods from the existing Food Database evaluated by the Rule-Based Engine.
+ * Excludes all "avoid" foods, ranks "recommended" ahead of "caution", and aligns with mealType.
+ */
+export function getSuitableReplacementFoods({
+  mealType = 'Lunch',
+  healthProfile = {},
+  databaseFoods = [],
+  focus = 'balanced',
+  excludeFoodName = '',
+  evaluateFn = null,
+}) {
+  const verifiedFoods = (databaseFoods || []).filter((f) => f && f.verified !== false);
+  if (verifiedFoods.length === 0) return [];
+
+  const evaluated = verifiedFoods
+    .map((f) => {
+      const ev = evaluateFn ? evaluateFn(f, healthProfile) : null;
+      const status = ev ? ev.status : isMealSafe(
+        { allergens: f.allergens, tags: f.dietaryTags, carbs: f.macronutrients?.carbs ?? f.carbs, protein: f.macronutrients?.protein ?? f.protein, calories: f.calories },
+        healthProfile.allergies || [],
+        (healthProfile.medicalConditions || []).map((c) => c.toLowerCase()),
+        (healthProfile.dietaryPreferences || []).map((p) => p.toLowerCase()),
+        focus
+      ) ? 'recommended' : 'avoid';
+
+      if (status === 'avoid') return null;
+      const norm = normalizeDatabaseFoodForPlanner(f, ev || { score: 85, status, reasons: [] });
+      const eligibleSlots = getEligibleSlotsForFood(f);
+      return { ...norm, eligibleSlots };
+    })
+    .filter(Boolean)
+    .filter((item) => item.name !== excludeFoodName);
+
+  // Prefer foods natural for this mealType; if too few, include other non-avoid database foods
+  const slotMatched = evaluated.filter((item) => item.eligibleSlots.includes(mealType));
+  const pool = slotMatched.length >= 2 ? slotMatched : evaluated;
+
+  return pool.sort((a, b) => {
+    if (a.suitabilityStatus !== b.suitabilityStatus) {
+      return a.suitabilityStatus === 'recommended' ? -1 : 1;
+    }
+    return (b.suitabilityScore || 0) - (a.suitabilityScore || 0);
+  });
+}
+
+/**
+ * Replace a single meal inside `currentPlan` with a chosen `replacementFood` object and recompute stats & groceries.
+ */
+export function replaceMealInPlan({ currentPlan, dayName, mealType, replacementFood }) {
+  if (!currentPlan?.days || !replacementFood) return currentPlan;
+
   const updatedDays = currentPlan.days.map((d) => {
     if (d.day !== dayName) return d;
     const newMeals = {
       ...d.meals,
       [mealType]: {
-        name: picked.name,
-        calories: picked.calories,
-        protein: picked.protein,
-        carbs: picked.carbs,
-        fat: picked.fat,
-        category: picked.category,
-        sodium: picked.sodium ?? (picked.tags?.includes('low sodium') ? 220 : 480),
-        groceries: picked.groceries || [],
+        foodId: replacementFood.foodId || replacementFood.id || null,
+        name: replacementFood.name,
+        calories: Math.round(replacementFood.calories || 0),
+        protein: Math.round((replacementFood.protein ?? 0) * 10) / 10,
+        carbs: Math.round((replacementFood.carbs ?? 0) * 10) / 10,
+        fat: Math.round((replacementFood.fat ?? 0) * 10) / 10,
+        category: replacementFood.category || 'Malaysian Dish',
+        sodium: replacementFood.sodium ?? 180,
+        suitabilityScore: replacementFood.suitabilityScore ?? 85,
+        suitabilityStatus: replacementFood.suitabilityStatus ?? 'recommended',
+        suitabilityReasons: replacementFood.suitabilityReasons || [],
+        groceries: replacementFood.groceries || [],
       },
     };
 
@@ -702,7 +861,13 @@ export function swapSingleMeal({ currentPlan, dayName, mealType, healthProfile =
     return {
       ...d,
       meals: newMeals,
-      totals: { calories: dayCals, protein: dayP, carbs: dayC, fat: dayF, sodium: dayNa },
+      totals: {
+        calories: Math.round(dayCals),
+        protein: Math.round(dayP),
+        carbs: Math.round(dayC),
+        fat: Math.round(dayF),
+        sodium: Math.round(dayNa),
+      },
     };
   });
 
@@ -721,5 +886,212 @@ export function swapSingleMeal({ currentPlan, dayName, mealType, healthProfile =
       avgFat: Math.round(totalFat / 7),
     },
     groceryList: buildGroceryListFromDays(updatedDays),
+  };
+}
+
+/**
+ * Adaptive Weekly Meal Plan Generator (100% Food Database items + Rule-Based Evaluation + Anti-Repetition).
+ * Only recommends verified foods from `databaseFoods`, excludes all "avoid" items, prioritizes "recommended"
+ * items, prevents consecutive-day and same-day duplicates, and balances daily nutrition gently without
+ * restrictive crash dieting.
+ */
+export function generateAdaptiveWeeklyMealPlan({
+  healthProfile = {},
+  focus = 'balanced',
+  targetCalories = 2000,
+  databaseFoods = [],
+  evaluateFn = null,
+}) {
+  const verifiedFoods = (databaseFoods || []).filter((f) => f && f.verified !== false);
+  if (verifiedFoods.length === 0) {
+    // Fallback only if database is unexpectedly empty
+    return generateAutomatedMealPlan({ healthProfile, focus, targetCalories, databaseFoods });
+  }
+
+  // Evaluate every Food Database item through the Rule-Based Recommendation Engine
+  const evaluatedPool = verifiedFoods
+    .map((f) => {
+      const ev = evaluateFn ? evaluateFn(f, healthProfile) : null;
+      if (ev && ev.status === 'avoid') return null;
+      if (!ev) {
+        const safe = isMealSafe(
+          {
+            allergens: f.allergens,
+            tags: f.dietaryTags,
+            carbs: f.macronutrients?.carbs ?? f.carbs,
+            protein: f.macronutrients?.protein ?? f.protein,
+            calories: f.calories,
+          },
+          healthProfile.allergies || [],
+          (healthProfile.medicalConditions || []).map((c) => c.toLowerCase()),
+          (healthProfile.dietaryPreferences || []).map((p) => p.toLowerCase()),
+          focus
+        );
+        if (!safe) return null;
+      }
+
+      let focusBonus = 0;
+      const tagsLower = (f.dietaryTags || []).map((t) => t.toLowerCase());
+      const prot = parseFloat(f.macronutrients?.protein ?? f.protein ?? 0) || 0;
+      const carbs = parseFloat(f.macronutrients?.carbs ?? f.carbs ?? 0) || 0;
+      const sodium = parseFloat(f.sodium) || 0;
+      const sugar = parseFloat(f.sugar) || 0;
+
+      if (focus === 'high-protein' && prot >= 15) focusBonus += 12;
+      if (focus === 'low-carb' && carbs <= 15) focusBonus += 12;
+      if (focus === 'heart-healthy' && (sodium <= 180 || tagsLower.includes('heart-healthy'))) focusBonus += 12;
+      if (focus === 'diabetic-friendly' && (sugar <= 5 || tagsLower.includes('high fiber'))) focusBonus += 12;
+
+      const norm = normalizeDatabaseFoodForPlanner(f, ev);
+      return {
+        ...norm,
+        rankScore: (norm.suitabilityScore || 80) + focusBonus,
+        eligibleSlots: getEligibleSlotsForFood(f),
+      };
+    })
+    .filter(Boolean);
+
+  if (evaluatedPool.length === 0) {
+    return generateAutomatedMealPlan({ healthProfile, focus, targetCalories, databaseFoods });
+  }
+
+  // Build slot pools strictly from the Food Database
+  const slotPools = {};
+  for (const slot of MEAL_TYPES) {
+    const matched = evaluatedPool.filter((item) => item.eligibleSlots.includes(slot));
+    const recommendedOnly = matched.filter((item) => item.suitabilityStatus === 'recommended');
+    // Use recommended foods primarily; include caution foods if recommended pool has < 4 items for 7-day variety
+    slotPools[slot] = recommendedOnly.length >= 4
+      ? recommendedOnly
+      : matched.length >= 2
+        ? matched
+        : evaluatedPool;
+  }
+
+  // Track weekly usage counts & previous day's meal per slot to prevent excessive repetition
+  const usageCounts = new Map();
+  const prevSlotFoodId = {};
+  const safeTargetCalories = Math.max(1400, parseInt(targetCalories, 10) || 2000);
+  const slotCalorieShares = { Breakfast: 0.25, Lunch: 0.35, Dinner: 0.30, Snack: 0.10 };
+  const days = [];
+
+  // Slight random tie-breaker so explicit regeneration offers fresh variety
+  const jitterMap = new Map();
+  evaluatedPool.forEach((it) => jitterMap.set(it.foodId || it.name, Math.random() * 4));
+
+  DAYS_OF_WEEK.forEach((dayName) => {
+    const meals = {};
+    const usedToday = new Set();
+    let dayCalories = 0;
+    let dayProtein = 0;
+    let dayCarbs = 0;
+    let dayFat = 0;
+
+    for (const slot of MEAL_TYPES) {
+      const pool = slotPools[slot];
+      const desiredSlotCal = safeTargetCalories * (slotCalorieShares[slot] || 0.25);
+
+      // Filter out same-day duplicate and yesterday's same-slot dish when alternatives exist
+      let candidates = pool.filter(
+        (item) => !usedToday.has(item.foodId || item.name) && (item.foodId || item.name) !== prevSlotFoodId[slot]
+      );
+      if (candidates.length === 0) {
+        candidates = pool.filter((item) => !usedToday.has(item.foodId || item.name));
+      }
+      if (candidates.length === 0) {
+        candidates = pool;
+      }
+
+      // Rank by: 1) lowest weekly usage count (anti-repetition), 2) suitability status, 3) score + slot calorie closeness
+      const sorted = [...candidates].sort((a, b) => {
+        const keyA = a.foodId || a.name;
+        const keyB = b.foodId || b.name;
+        const countA = usageCounts.get(keyA) || 0;
+        const countB = usageCounts.get(keyB) || 0;
+        if (countA !== countB) return countA - countB;
+
+        if (a.suitabilityStatus !== b.suitabilityStatus) {
+          return a.suitabilityStatus === 'recommended' ? -1 : 1;
+        }
+
+        const calPenaltyA = Math.abs((a.calories || 200) - desiredSlotCal) * 0.03;
+        const calPenaltyB = Math.abs((b.calories || 200) - desiredSlotCal) * 0.03;
+        const effA = a.rankScore - calPenaltyA + (jitterMap.get(keyA) || 0);
+        const effB = b.rankScore - calPenaltyB + (jitterMap.get(keyB) || 0);
+        return effB - effA;
+      });
+
+      const chosen = sorted[0];
+      const chosenKey = chosen.foodId || chosen.name;
+      usageCounts.set(chosenKey, (usageCounts.get(chosenKey) || 0) + 1);
+      prevSlotFoodId[slot] = chosenKey;
+      usedToday.add(chosenKey);
+
+      // Gentle portion multiplier (1x, 1.5x, or 2x whole/half servings) only when a light Food DB item needs balanced meal energy
+      const rawRatio = chosen.calories > 0 ? desiredSlotCal / chosen.calories : 1;
+      const portionScale = slot === 'Snack'
+        ? Math.min(1.5, Math.max(1, Math.round(rawRatio * 2) / 2))
+        : Math.min(2.0, Math.max(1, Math.round(rawRatio * 2) / 2));
+
+      const scaledCalories = Math.round(chosen.calories * portionScale);
+      const scaledProtein = Math.round(chosen.protein * portionScale * 10) / 10;
+      const scaledCarbs = Math.round(chosen.carbs * portionScale * 10) / 10;
+      const scaledFat = Math.round(chosen.fat * portionScale * 10) / 10;
+
+      meals[slot] = {
+        foodId: chosen.foodId,
+        name: chosen.name,
+        calories: scaledCalories,
+        protein: scaledProtein,
+        carbs: scaledCarbs,
+        fat: scaledFat,
+        sodium: Math.round((chosen.sodium || 120) * portionScale),
+        category: chosen.category,
+        servings: portionScale === 1 ? chosen.servings : `${portionScale}× (${chosen.servings})`,
+        suitabilityScore: chosen.suitabilityScore,
+        suitabilityStatus: chosen.suitabilityStatus,
+        suitabilityReasons: chosen.suitabilityReasons,
+        groceries: chosen.groceries || [],
+      };
+
+      dayCalories += scaledCalories;
+      dayProtein += scaledProtein;
+      dayCarbs += scaledCarbs;
+      dayFat += scaledFat;
+    }
+
+    days.push({
+      day: dayName,
+      meals,
+      totals: {
+        calories: Math.round(dayCalories),
+        protein: Math.round(dayProtein),
+        carbs: Math.round(dayCarbs),
+        fat: Math.round(dayFat),
+        sodium: Object.values(meals).reduce((s, m) => s + (m.sodium || 0), 0),
+      },
+    });
+  });
+
+  const totalCal = days.reduce((acc, d) => acc + d.totals.calories, 0);
+  const totalProt = days.reduce((acc, d) => acc + d.totals.protein, 0);
+  const totalCarb = days.reduce((acc, d) => acc + d.totals.carbs, 0);
+  const totalFat = days.reduce((acc, d) => acc + d.totals.fat, 0);
+
+  return {
+    id: `plan_${Date.now()}`,
+    createdAt: new Date().toISOString(),
+    focus,
+    targetCalories: safeTargetCalories,
+    sourceCatalogCount: verifiedFoods.length,
+    strictDatabaseOnly: true,
+    days,
+    weeklyStats: {
+      avgCalories: Math.round(totalCal / 7),
+      avgProtein: Math.round(totalProt / 7),
+      avgCarbs: Math.round(totalCarb / 7),
+      avgFat: Math.round(totalFat / 7),
+    },
+    groceryList: buildGroceryListFromDays(days),
   };
 }

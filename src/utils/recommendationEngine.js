@@ -28,6 +28,82 @@ export function calculateBMI(weightKg, heightCm) {
 }
 
 /**
+ * Age-appropriate, multi-factorial Health Profile Assessment.
+ * Evaluates latest BMI in age context alongside medical conditions, food restrictions (allergies),
+ * and dietary preferences—without imposing automatic crash/restrictive diets on weekly BMI shifts.
+ */
+export function assessHealthProfile(healthProfile = {}) {
+  const weight = parseFloat(healthProfile.weight) || 0;
+  const height = parseFloat(healthProfile.height) || 0;
+  const age = parseInt(healthProfile.age, 10) || 25;
+  const bmi = healthProfile.bmi || calculateBMI(weight, height);
+  const standardCategory = getBMICategory(bmi);
+
+  let ageGroup = 'adult';
+  let ageAppropriateStatus = standardCategory;
+  let bmiGuidance = 'Balanced whole-food nutrition tailored to your medical conditions and preferences.';
+
+  if (age > 0 && age < 20) {
+    ageGroup = 'youth';
+    ageAppropriateStatus = `${standardCategory} (Youth / Growth Context)`;
+    bmiGuidance = 'Under 20 years: adult BMI thresholds are interpreted gently alongside growth needs; restrictive calorie cuts are avoided.';
+  } else if (age >= 65) {
+    ageGroup = 'older_adult';
+    if (bmi >= 22 && bmi <= 27) {
+      ageAppropriateStatus = 'Optimal Older-Adult Range';
+      bmiGuidance = 'Age 65+: a BMI of 22–27 kg/m² helps preserve lean muscle mass and bone strength; adequate protein is prioritized.';
+    } else if (bmi < 22) {
+      ageAppropriateStatus = 'Below Older-Adult Protective Range';
+      bmiGuidance = 'Age 65+: nutrient-dense, protein-rich meals are emphasized to support muscle maintenance without restriction.';
+    } else {
+      ageAppropriateStatus = `${standardCategory} (Older-Adult Context)`;
+      bmiGuidance = 'Age 65+: focus on gradual, nutrient-rich meal balance and adequate protein rather than restrictive dieting.';
+    }
+  } else {
+    if (standardCategory === BMI_CATEGORY.OVERWEIGHT || standardCategory === BMI_CATEGORY.OBESE) {
+      bmiGuidance = 'Focuses on sustainable, high-satiety protein and fiber-rich meals—never abrupt restrictive dieting from weekly weight shifts.';
+    } else if (standardCategory === BMI_CATEGORY.UNDERWEIGHT) {
+      bmiGuidance = 'Focuses on nourishing, energy- and protein-supportive meals across all four daily meal slots.';
+    }
+  }
+
+  // Non-restrictive calorie target: do not force aggressive deficits solely from BMI changes
+  const explicitGoal = healthProfile.goal || 'maintain';
+  const safeGoal = age < 20 && (explicitGoal === 'lose' || explicitGoal === 'weight_loss')
+    ? 'maintain'
+    : explicitGoal;
+
+  const metabolic = calculateCalorieTarget({
+    weight,
+    height,
+    age,
+    gender: healthProfile.gender || 'male',
+    activityLevel: healthProfile.activityLevel || 'moderate',
+    goal: safeGoal,
+  });
+
+  // Enforce a safe, non-restrictive daily floor (at least 1400 kcal unless user explicitly saved a custom clinical target >= 1200)
+  const customTarget = parseInt(healthProfile.dailyCalorieTarget, 10);
+  const recommendedCalories = customTarget >= 1200
+    ? customTarget
+    : Math.max(1400, metabolic.targetCalories || 2000);
+
+  return {
+    bmi,
+    bmiCategory: standardCategory,
+    ageGroup,
+    ageAppropriateStatus,
+    bmiGuidance,
+    recommendedCalories,
+    bmr: metabolic.bmr,
+    tdee: metabolic.tdee,
+    medicalConditions: healthProfile.medicalConditions || [],
+    allergies: healthProfile.allergies || [],
+    dietaryPreferences: healthProfile.dietaryPreferences || [],
+  };
+}
+
+/**
  * Core evaluation function.
  * @param {Object} food - Food document from Firestore
  * @param {Object} healthProfile - Client's health profile from Firestore
