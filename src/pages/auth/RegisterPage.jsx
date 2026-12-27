@@ -91,17 +91,17 @@ export default function RegisterPage() {
           <div className="bb-profile-card-header">{registeredUid ? 'Connect Telegram' : 'Create Account'}</div>
 
           {registeredUid ? (
-            <div style={{ textAlign: 'center', padding: '0.5rem 0' }}>
-              <h2 style={{ margin: '0 0 0.5rem', fontSize: '1.15rem', color: '#A7F3D0', fontWeight: 700 }}>
+            <div style={{ textAlign: 'center', padding: '0.5rem 0', textShadow: '0 1px 4px rgba(0, 0, 0, 0.45)' }}>
+              <h2 style={{ margin: '0 0 0.5rem', fontSize: '1.15rem', color: '#FFFFFF', fontWeight: 700 }}>
                 Account Created!
               </h2>
-              <p style={{ fontSize: '0.9rem', color: 'rgba(255, 255, 255, 0.92)', marginBottom: '1.25rem', lineHeight: 1.55 }}>
+              <p style={{ fontSize: '0.9rem', color: '#FFFFFF', marginBottom: '1.25rem', lineHeight: 1.55 }}>
                 Connect your Telegram account now to receive daily meal plans, meal-time check-ins, and AI food logging.
               </p>
               {telegramLinked ? (
                 <div
                   role="status"
-                  style={{ padding: '0.7rem 1rem', borderRadius: '10px', background: 'rgba(22, 163, 74, 0.25)', border: '1px solid rgba(167, 243, 208, 0.5)', color: '#ECFDF5', fontWeight: 600, fontSize: '0.9rem', marginBottom: '0.75rem' }}
+                  style={{ padding: '0.7rem 1rem', borderRadius: '10px', background: 'rgba(22, 163, 74, 0.35)', border: '1px solid rgba(255, 255, 255, 0.45)', color: '#FFFFFF', fontWeight: 600, fontSize: '0.9rem', marginBottom: '0.75rem' }}
                 >
                   ✓ Telegram connected successfully
                 </div>
@@ -112,24 +112,18 @@ export default function RegisterPage() {
                     target="_blank"
                     rel="noopener noreferrer"
                     className="btn btn-primary btn-full"
-                    style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', marginBottom: '0.6rem', color: '#FFFFFF' }}
+                    style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', marginBottom: '0.6rem', color: '#FFFFFF', textShadow: 'none' }}
                   >
                     Connect to Telegram Bot
                   </a>
-                  <p style={{ fontSize: '0.8rem', color: 'rgba(255, 255, 255, 0.85)', margin: '0 0 0.85rem' }}>
-                    Tap <b style={{ color: '#FFFFFF' }}>Start</b> in Telegram, then come back here. It links automatically.
+                  <p style={{ fontSize: '0.82rem', color: '#FFFFFF', margin: '0 0 0.9rem' }}>
+                    Tap <b>Start</b> in Telegram, then come back here. It links automatically.
                   </p>
                 </>
               )}
               <button
                 type="button"
-                className="btn btn-full"
-                style={{
-                  background: 'rgba(255, 255, 255, 0.14)',
-                  border: '1px solid rgba(255, 255, 255, 0.38)',
-                  color: '#FFFFFF',
-                  fontWeight: 600,
-                }}
+                className="btn btn-full bb-continue-profile-btn"
                 onClick={() => navigate('/health-profile?onboarding=true', { replace: true })}
               >
                 Continue to Health Profile →
