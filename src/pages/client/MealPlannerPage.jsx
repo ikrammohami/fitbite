@@ -1150,13 +1150,13 @@ export default function MealPlannerPage() {
           <span className="page-eyebrow">Weekly Nutrition Hub</span>
           <h1 className="page-title">Meal Planner</h1>
           <p className="page-subtitle">
-            Generate an automated PDF plan, build manually cell-by-cell, or request a custom plan from certified dietitians.
+            Plan your week, your way.
           </p>
         </div>
 
         <LoginPromptBanner
           title="Login Recommended"
-          message="Sign in or register to save custom meal plans across devices, export customized PDFs, and request dietitian consultations."
+          message="Sign in to save plans, export PDFs, and ask a nutritionist."
           featureName="Weekly Meal Planner"
         />
       </div>
@@ -1195,7 +1195,7 @@ export default function MealPlannerPage() {
           <span className="page-eyebrow">Weekly Nutrition Hub</span>
           <h1 className="page-title">Meal Planner</h1>
           <p className="page-subtitle">
-            Generate an automated PDF plan, build manually cell-by-cell, or request a custom plan from certified dietitians.
+            Plan your week, your way.
           </p>
         </div>
         <div style={{ marginLeft: 'auto', background: '#fff', padding: '0.8rem 1.4rem', borderRadius: '12px', border: '1px solid var(--bb-border)', boxShadow: '0 2px 8px rgba(0,0,0,0.04)', textAlign: 'right' }}>
@@ -1272,10 +1272,7 @@ export default function MealPlannerPage() {
             <UserCheck size={20} color="#1D4ED8" />
             <div>
               <div style={{ fontWeight: 700, color: '#1E3A8A', fontSize: '0.92rem' }}>
-                Your Clinical Nutritionist has prepared and assigned your Custom Meal Plan!
-              </div>
-              <div style={{ fontSize: '0.8rem', color: '#3B82F6' }}>
-                Your tailored prescription is ready in the Manual Calendar Grid below.
+                Your nutritionist has assigned your meal plan.
               </div>
             </div>
           </div>
@@ -1285,7 +1282,7 @@ export default function MealPlannerPage() {
             onClick={() => setPlannerMode('manual')}
             style={{ flexShrink: 0, background: '#2563EB', borderColor: '#2563EB' }}
           >
-            Open Prescribed Plan →
+            Open Plan →
           </button>
         </div>
       )}
@@ -1303,12 +1300,12 @@ export default function MealPlannerPage() {
           <div className="planner-mode-card-header">
             <div className="planner-mode-icon-title">
               <Sparkles size={20} color="var(--color-primary)" />
-              <span>Auto-Generated</span>
+              <span>Auto</span>
             </div>
             {plannerMode === 'auto' && <span className="planner-mode-badge">Active</span>}
           </div>
           <p className="planner-mode-desc">
-            Instant 7-day plan matching your health profile with downloadable PDF &amp; grocery checklist.
+            Built for you
           </p>
         </button>
 
@@ -1323,12 +1320,12 @@ export default function MealPlannerPage() {
           <div className="planner-mode-card-header">
             <div className="planner-mode-icon-title">
               <Calendar size={20} color="#3B82F6" />
-              <span>Manual Planner</span>
+              <span>Manual</span>
             </div>
             {plannerMode === 'manual' && <span className="planner-mode-badge" style={{ background: '#3B82F6' }}>Active</span>}
           </div>
           <p className="planner-mode-desc">
-            Custom calendar grid. Pick foods from the database for breakfast, lunch, dinner, and snacks.
+            Pick your own meals
           </p>
         </button>
 
@@ -1343,12 +1340,12 @@ export default function MealPlannerPage() {
           <div className="planner-mode-card-header">
             <div className="planner-mode-icon-title">
               <UserCheck size={20} color="#8B5CF6" />
-              <span>Request Plan</span>
+              <span>Request</span>
             </div>
             {plannerMode === 'request' && <span className="planner-mode-badge" style={{ background: '#8B5CF6' }}>Active</span>}
           </div>
           <p className="planner-mode-desc">
-            Ask our clinical nutritionists to design a bespoke meal plan for your specific medical goals.
+            Ask a nutritionist
           </p>
         </button>
       </div>
@@ -1362,7 +1359,7 @@ export default function MealPlannerPage() {
             Complete Your Health Profile First
           </h2>
           <p style={{ maxWidth: 520, margin: '0 auto 1.25rem', color: '#4B5563', fontSize: '0.92rem', lineHeight: 1.6 }}>
-            Before FitBite can generate a safe, personalized 7-day meal plan, we need your <strong>weight, height, allergies, medical conditions, and calorie target</strong>.
+            Add your weight, height and allergies to get a plan.
           </p>
           <Link to="/health-profile" className="btn btn-primary" style={{ textDecoration: 'none' }}>
             Set Up Health Profile →
@@ -1394,11 +1391,8 @@ export default function MealPlannerPage() {
                 }}
               >
                 <div>
-                  <div style={{ fontSize: '0.73rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#065F46' }}>
-                    Monday Weekly Health Reassessment Due · {formatShortDate(weekStartDate)} – {formatShortDate(weekEndDate)}
-                  </div>
-                  <div style={{ fontSize: '0.92rem', fontWeight: 700, color: '#14532D', marginTop: '0.15rem' }}>
-                    Review &amp; update your latest weight ({healthProfile.weight} kg → ?) and health restrictions before generating this week&apos;s adaptive meal plan.
+                  <div style={{ fontSize: '0.92rem', fontWeight: 700, color: '#14532D' }}>
+                    New week! Update your weight to continue.
                   </div>
                 </div>
                 <button
@@ -1408,7 +1402,7 @@ export default function MealPlannerPage() {
                   onClick={() => setReassessModalOpen(true)}
                   style={{ whiteSpace: 'nowrap' }}
                 >
-                  Update Weekly Health Info →
+                  Update →
                 </button>
               </div>
             ) : (
@@ -1426,25 +1420,8 @@ export default function MealPlannerPage() {
                   border: '1px solid #BBF7D0',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', fontSize: '0.84rem', color: '#14532D' }}>
-                  <span className="badge badge-success" style={{ fontWeight: 700 }}>
-                    Week Assessed ✓
-                  </span>
-                  <span>
-                    <strong>Latest Weight:</strong> {healthProfile.weight} kg
-                  </span>
-                  <span>·</span>
-                  <span>
-                    <strong>Latest BMI:</strong> {assessed.bmi} ({assessed.ageAppropriateStatus})
-                  </span>
-                  {healthProfile.lastAssessedDate && (
-                    <>
-                      <span>·</span>
-                      <span style={{ color: '#166534' }}>
-                        Updated {formatShortDate(healthProfile.lastAssessedDate)}
-                      </span>
-                    </>
-                  )}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', fontSize: '0.86rem', color: '#14532D', fontWeight: 600 }}>
+                  <span>✓ {healthProfile.weight} kg · BMI {assessed.bmi}</span>
                 </div>
                 <button
                   type="button"
@@ -1452,7 +1429,7 @@ export default function MealPlannerPage() {
                   onClick={() => setReassessModalOpen(true)}
                   style={{ fontWeight: 700, color: '#15803D' }}
                 >
-                  Review / Update Weight
+                  Edit
                 </button>
               </div>
             );
@@ -1463,20 +1440,20 @@ export default function MealPlannerPage() {
             <div className="auto-plan-hero-header">
               <div className="auto-plan-title-wrap">
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                  <h2 style={{ margin: 0 }}>Adaptive Weekly Meal Plan</h2>
+                  <h2 style={{ margin: 0 }}>Weekly Meal Plan</h2>
                   {autoPlan && isPlanConfirmed && (
                     <span className="badge badge-success" style={{ fontSize: '0.73rem', fontWeight: 700 }}>
-                      ✓ Confirmed Active Plan {autoPlan.weekStartDate ? `· ${formatShortDate(autoPlan.weekStartDate)} – ${formatShortDate(autoPlan.weekEndDate)}` : ''}
+                      ✓ Confirmed {autoPlan.weekStartDate ? `· ${formatShortDate(autoPlan.weekStartDate)} – ${formatShortDate(autoPlan.weekEndDate)}` : ''}
                     </span>
                   )}
                   {autoPlan && !isPlanConfirmed && (
                     <span className="badge badge-warning" style={{ fontSize: '0.73rem', fontWeight: 700 }}>
-                      Draft Preview {autoPlan.weekStartDate ? `· ${formatShortDate(autoPlan.weekStartDate)} – ${formatShortDate(autoPlan.weekEndDate)}` : '· Review & Confirm'}
+                      Draft {autoPlan.weekStartDate ? `· ${formatShortDate(autoPlan.weekStartDate)} – ${formatShortDate(autoPlan.weekEndDate)}` : ''}
                     </span>
                   )}
                 </div>
                 <p style={{ marginTop: '0.3rem' }}>
-                  Personalized 7-day schedule using verified Food Database items evaluated against your latest BMI, dietary preferences, medical conditions, and restrictions.
+                  7-day plan from verified Malaysian foods.
                 </p>
               </div>
               {autoPlan && (
@@ -1551,19 +1528,18 @@ export default function MealPlannerPage() {
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
                   <CheckCircle size={18} color="#16A34A" style={{ flexShrink: 0 }} />
                   <span>
-                    <strong>Locked &amp; Confirmed for This Week</strong>
-                    {autoPlan.focus ? ` (${PLAN_FOCUS_OPTIONS.find((o) => o.id === autoPlan.focus)?.label || autoPlan.focus} · ${autoPlan.targetCalories || targetCalories} kcal/day)` : ''}.
-                    {' '}You can still swap individual meals below, or click <strong>Delete / Reset Plan</strong> if you want to create a brand-new plan.
+                    <strong>✓ Confirmed</strong>
+                    {autoPlan.focus ? ` · ${autoPlan.targetCalories || targetCalories} kcal/day` : ''}
                     {!healthProfile?.telegramChatId && currentUser?.uid && (
                       <>
-                        {' '}
+                        {' · '}
                         <a
                           href={`https://t.me/FitBiteMealReminderBot?start=${currentUser.uid}`}
                           target="_blank"
                           rel="noopener noreferrer"
                           style={{ color: '#0369A1', fontWeight: 700, textDecoration: 'underline' }}
                         >
-                          Connect Telegram Bot →
+                          Connect Telegram
                         </a>
                       </>
                     )}
@@ -1578,10 +1554,7 @@ export default function MealPlannerPage() {
                 <div className="profile-inline-alert-main">
                   <CheckCircle size={18} color="#059669" />
                   <div>
-                    <div className="profile-inline-alert-title">Applied to your Calendar!</div>
-                    <div className="profile-inline-alert-desc">
-                      All 7 days of meals have been loaded into your active Manual Calendar grid.
-                    </div>
+                    <div className="profile-inline-alert-title">Added to your calendar.</div>
                   </div>
                 </div>
                 <button
@@ -1654,19 +1627,16 @@ export default function MealPlannerPage() {
           {!autoPlan && (
             <div className="card" style={{ padding: '2.25rem 1.5rem', textAlign: 'center', marginBottom: '1.5rem', border: '1.5px dashed #86EFAC', background: '#F0FDF4' }}>
               <Calendar size={36} color="#15803D" style={{ marginBottom: '0.5rem' }} />
-              <h3 style={{ margin: '0 0 0.4rem', color: '#14532D', fontSize: '1.15rem' }}>
-                Ready to Generate This Week&apos;s Personalized Meal Plan
+              <h3 style={{ margin: '0 0 0.9rem', color: '#14532D', fontSize: '1.1rem' }}>
+                No plan yet.
               </h3>
-              <p style={{ maxWidth: 540, margin: '0 auto 1.15rem', color: '#374151', fontSize: '0.9rem', lineHeight: 1.55 }}>
-                Confirm your latest weekly weight &amp; health profile, then click <strong>Generate Weekly Meal Plan</strong> to create a 7-day schedule using verified Food Database meals.
-              </p>
               <div style={{ display: 'flex', justifyContent: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   className="btn btn-secondary"
                   onClick={() => setReassessModalOpen(true)}
                 >
-                  Review Health Info
+                  Health Info
                 </button>
                 <button
                   type="button"
@@ -1675,7 +1645,7 @@ export default function MealPlannerPage() {
                   disabled={generatingWeekly}
                 >
                   <Sparkles size={15} style={{ marginRight: 5 }} />
-                  {generatingWeekly ? 'Generating...' : 'Generate Weekly Meal Plan'}
+                  {generatingWeekly ? 'Generating...' : 'Generate Weekly Plan'}
                 </button>
               </div>
             </div>
@@ -1824,11 +1794,8 @@ export default function MealPlannerPage() {
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '1rem' }}>
                 <div>
                   <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800, color: '#1B4332' }}>
-                    Weekly Meal Plan History
+                    Past Plans
                   </h3>
-                  <p style={{ margin: '0.2rem 0 0', fontSize: '0.82rem', color: 'var(--color-text-muted)' }}>
-                    Previous weekly meal plans are preserved automatically with the exact health profile snapshot used at generation time.
-                  </p>
                 </div>
                 {autoPlan && (
                   <span className="badge badge-success" style={{ fontSize: '0.75rem' }}>
@@ -1839,7 +1806,7 @@ export default function MealPlannerPage() {
 
               {historyPlans.length === 0 ? (
                 <div style={{ padding: '2rem 1rem', textAlign: 'center', color: 'var(--color-text-muted)', fontSize: '0.9rem', background: '#F9FAFB', borderRadius: '10px' }}>
-                  No archived previous weekly plans yet. Each time you generate a new week&apos;s plan, your earlier week is safely archived here without being overwritten.
+                  No past plans yet.
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
@@ -2090,14 +2057,11 @@ export default function MealPlannerPage() {
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
                   <div>
                     <h3 style={{ fontSize: '1.1rem', fontWeight: 800, color: 'var(--color-primary-dark)', margin: 0, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                      <span>Weekly Grocery Shopping Checklist</span>
+                      <span>Grocery List</span>
                       <span className="badge badge-success" style={{ fontSize: '0.72rem' }}>
                         {checkedCount}/{totalGrocery} checked
                       </span>
                     </h3>
-                    <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)', margin: '0.2rem 0 0' }}>
-                      Automatically compiled from your 7-day menu. Check off ingredients as you shop or copy for WhatsApp/Notes.
-                    </p>
                   </div>
                   <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
                     <button
@@ -2167,7 +2131,7 @@ export default function MealPlannerPage() {
         <div>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem' }}>
             <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--color-text-muted)' }}>
-              Click any slot to assign wholesome foods, or remove unwanted items.
+              Tap a slot to add a meal.
             </p>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
               {items.length > 0 && (
@@ -2301,9 +2265,9 @@ export default function MealPlannerPage() {
           <div className="card">
             <div className="card-header">
               <div>
-                <h2 className="card-title">Request Professional Meal Plan</h2>
+                <h2 className="card-title">Ask a Nutritionist</h2>
                 <p style={{ margin: '0.2rem 0 0', fontSize: '0.85rem', color: 'var(--color-text-muted)' }}>
-                  A certified FitBite clinical nutritionist will personally analyze your health profile and formulate a tailored weekly meal plan.
+                  Get a plan made for you.
                 </p>
               </div>
             </div>
@@ -2313,9 +2277,9 @@ export default function MealPlannerPage() {
                 <div className="profile-inline-alert-main">
                   <CheckCircle size={18} color="#059669" />
                   <div>
-                    <div className="profile-inline-alert-title">Request Submitted Successfully!</div>
+                    <div className="profile-inline-alert-title">Request sent.</div>
                     <div className="profile-inline-alert-desc">
-                      Your consultation request is now in queue. Our nutrition team typically prepares your plan within 24-48 hours.
+                      Ready in 1–2 days.
                     </div>
                   </div>
                 </div>
@@ -2325,58 +2289,58 @@ export default function MealPlannerPage() {
             <form onSubmit={handleSubmitRequest} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', marginTop: '1rem' }}>
               <div className="form-row">
                 <div className="form-group">
-                  <label className="form-label" htmlFor="request-goal">Primary Health &amp; Dietary Goal</label>
+                  <label className="form-label" htmlFor="request-goal">Goal</label>
                   <select
                     id="request-goal"
                     className="form-select"
                     value={requestGoal}
                     onChange={(e) => setRequestGoal(e.target.value)}
                   >
-                    <option value="Weight Loss & Calorie Deficit">Weight Loss &amp; Fat Reduction</option>
-                    <option value="Lean Muscle Gain">Lean Muscle Building &amp; Hypertrophy</option>
-                    <option value="Diabetes & Blood Sugar Control">Diabetes &amp; Glycemic Balance</option>
-                    <option value="Heart Health & Low Sodium">Hypertension &amp; Low Sodium Cardiac</option>
-                    <option value="Athletic Performance">Endurance &amp; Athletic Performance</option>
-                    <option value="General Wellness">Gut Health &amp; General Wellness</option>
+                    <option value="Weight Loss & Calorie Deficit">Lose weight</option>
+                    <option value="Lean Muscle Gain">Build muscle</option>
+                    <option value="Diabetes & Blood Sugar Control">Manage diabetes</option>
+                    <option value="Heart Health & Low Sodium">Lower blood pressure</option>
+                    <option value="Athletic Performance">Stay active</option>
+                    <option value="General Wellness">General health</option>
                   </select>
                 </div>
                 <div className="form-group">
-                  <label className="form-label" htmlFor="request-duration">Plan Duration</label>
+                  <label className="form-label" htmlFor="request-duration">Duration</label>
                   <select
                     id="request-duration"
                     className="form-select"
                     value={requestDuration}
                     onChange={(e) => setRequestDuration(e.target.value)}
                   >
-                    <option value="1 Week">1 Week Plan</option>
-                    <option value="2 Weeks">2 Weeks Progression Plan</option>
-                    <option value="4 Weeks">4 Weeks Comprehensive Transformation</option>
+                    <option value="1 Week">1 week</option>
+                    <option value="2 Weeks">2 weeks</option>
+                    <option value="4 Weeks">4 weeks</option>
                   </select>
                 </div>
               </div>
 
               <div className="form-group">
-                <label className="form-label" htmlFor="request-activity">Activity &amp; Exercise Frequency</label>
+                <label className="form-label" htmlFor="request-activity">Activity</label>
                 <select
                   id="request-activity"
                   className="form-select"
                   value={requestActivity}
                   onChange={(e) => setRequestActivity(e.target.value)}
                 >
-                  <option value="Sedentary (Little to no exercise)">Sedentary (Desk job, minimal activity)</option>
-                  <option value="Moderate (3-4 workouts/week)">Moderate (3-4 workout sessions per week)</option>
-                  <option value="Active (5-6 workouts/week)">Active (Daily sports, lifting or intense exercise)</option>
-                  <option value="Very Active / Athlete">Very Active / Competitive Athlete</option>
+                  <option value="Sedentary (Little to no exercise)">Low</option>
+                  <option value="Moderate (3-4 workouts/week)">Moderate</option>
+                  <option value="Active (5-6 workouts/week)">High</option>
+                  <option value="Very Active / Athlete">Athlete</option>
                 </select>
               </div>
 
               <div className="form-group">
-                <label className="form-label" htmlFor="request-notes">Special Instructions &amp; Dietary Preferences</label>
+                <label className="form-label" htmlFor="request-notes">Notes (optional)</label>
                 <textarea
                   id="request-notes"
                   className="form-input"
                   rows={4}
-                  placeholder="e.g. Doctor advised limiting sodium to 1500mg, prefer Malaysian dishes like ikan bakar or sup ayam, dislike mushrooms, prefer batch-cooking on Sundays..."
+                  placeholder="Allergies, dislikes, doctor's advice..."
                   value={requestNotes}
                   onChange={(e) => setRequestNotes(e.target.value)}
                 />
@@ -2392,12 +2356,12 @@ export default function MealPlannerPage() {
                 {requestSubmitting ? (
                   <>
                     <span className="spinner" />
-                    <span>Submitting Request...</span>
+                    <span>Submitting...</span>
                   </>
                 ) : (
                   <>
                     <Send size={16} />
-                    <span>Submit Request to Nutritionist</span>
+                    <span>Send Request</span>
                   </>
                 )}
               </button>
@@ -2413,8 +2377,7 @@ export default function MealPlannerPage() {
               {pastRequests.length === 0 ? (
                 <div style={{ padding: '1.5rem', textAlign: 'center', color: 'var(--color-text-muted)', fontSize: '0.85rem' }}>
                   <Clock size={24} style={{ margin: '0 auto 0.5rem', opacity: 0.5 }} />
-                  <div>No pending requests.</div>
-                  <div style={{ fontSize: '0.75rem', marginTop: '0.2rem' }}>Fill out the form to request your first personalized plan!</div>
+                  <div>No requests yet.</div>
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
@@ -2423,7 +2386,7 @@ export default function MealPlannerPage() {
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
                         <span style={{ fontWeight: 700, fontSize: '0.85rem' }}>{req.duration} Plan</span>
                         <span className={`request-status-badge request-status-${req.status || 'pending'}`}>
-                          {req.status === 'ready' ? 'Ready' : req.status === 'in_progress' ? 'In Progress' : 'Pending Review'}
+                          {req.status === 'ready' ? 'Ready' : req.status === 'in_progress' ? 'In Progress' : 'Pending'}
                         </span>
                       </div>
                       <div style={{ fontSize: '0.8rem', color: 'var(--color-primary-dark)', fontWeight: 600 }}>{req.goal}</div>
@@ -2445,11 +2408,8 @@ export default function MealPlannerPage() {
             <div className="card" style={{ marginTop: '1rem', background: 'linear-gradient(135deg, #EFF6FF 0%, #DBEAFE 100%)', borderColor: '#BFDBFE' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.4rem' }}>
                 <UserCheck size={18} color="#1D4ED8" />
-                <span style={{ fontWeight: 800, fontSize: '0.9rem', color: '#1E40AF' }}>Clinical Team Guarantee</span>
+                <span style={{ fontWeight: 800, fontSize: '0.9rem', color: '#1E40AF' }}>Reviewed by certified nutritionists.</span>
               </div>
-              <p style={{ fontSize: '0.8rem', color: '#1E3A8A', margin: 0, lineHeight: 1.5 }}>
-                Every requested plan is vetted against your medical conditions, BMI metrics, and allergens by certified health professionals.
-              </p>
             </div>
           </div>
         </div>
