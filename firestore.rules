@@ -65,7 +65,7 @@ service cloud.firestore {
       allow read: if isAuthenticated() && (isOwner(resource.data.clientId) || isOwner(resource.data.userId) || isNutritionist());
       allow create: if isAuthenticated() && isActive() && (isOwner(request.resource.data.clientId) || isOwner(request.resource.data.userId) || isNutritionist());
       allow update: if isAuthenticated() && isActive() && (isOwner(resource.data.clientId) || isOwner(resource.data.userId) || isNutritionist());
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() || (isAuthenticated() && (isOwner(resource.data.clientId) || isOwner(resource.data.userId)));
     }
 
     // --- mealPlanItems collection ---

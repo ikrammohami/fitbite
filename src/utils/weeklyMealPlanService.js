@@ -1,6 +1,7 @@
 import {
   addDoc,
   collection,
+  deleteDoc,
   doc,
   getDocs,
   query,
@@ -160,9 +161,11 @@ function writeLocalPlans(uid, plans) {
   if (!uid) return;
   try {
     localStorage.setItem(getLocalWeeklyHistoryKey(uid), JSON.stringify(plans));
-    const active = plans.find((p) => p.planStatus === 'active') || plans[0] || null;
+    const active = plans.find((p) => p.planStatus === 'active') || null;
     if (active) {
       localStorage.setItem(`fitbite_autoPlan_${uid}`, JSON.stringify(active));
+    } else {
+      localStorage.removeItem(`fitbite_autoPlan_${uid}`);
     }
   } catch {}
 }
@@ -214,15 +217,29 @@ export async function loadUserWeeklyMealPlans(uid) {
     return String(b.generatedDate || b.createdAt || '').localeCompare(String(a.generatedDate || a.createdAt || ''));
   });
 
-  // Ensure at most one active plan (the latest active one); older ones remain preserved as archived
+  const { weekStartDate: currentWeekStartDate } = getWeekBoundsMYT();
+
+  // Auto-archive any older-week active plans when a new Monday week arrives,
+  // and ensure at most one active plan for the current week.
   let foundActive = false;
   const normalizedPlans = sorted.map((p) => {
+    const isPastWeek = Boolean(p.weekStartDate && p.weekStartDate < currentWeekStartDate);
+    if (p.planStatus === 'active' && isPastWeek) {
+      if (p.firestoreId) {
+        updateDoc(doc(db, 'mealPlans', p.firestoreId), {
+          planStatus: 'archived',
+          status: 'archived',
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+      return { ...p, planStatus: 'archived', status: 'archived' };
+    }
     if (p.planStatus === 'active' && !foundActive) {
       foundActive = true;
       return p;
     }
     if (p.planStatus === 'active' && foundActive) {
-      return { ...p, planStatus: 'archived' };
+      return { ...p, planStatus: 'archived', status: 'archived' };
     }
     return { ...p, planStatus: p.planStatus || 'archived' };
   });
@@ -272,9 +289,23 @@ export async function saveNewWeeklyMealPlanVersion({
 
   const existing = readLocalPlans(uid);
 
-  // Archive all previous active plans locally (never overwrite them!)
-  const archivedExisting = existing.map((p) =>
-    p.planStatus === 'active' ? { ...p, planStatus: 'archived' } : p
+  // Separate unconfirmed same-week drafts (replace cleanly) from confirmed/past-week plans (preserve in history)
+  const unconfirmedSameWeekDrafts = existing.filter(
+    (p) => p.planStatus === 'active' && !p.confirmed && p.weekStartDate === weekStartDate
+  );
+  for (const draft of unconfirmedSameWeekDrafts) {
+    if (draft.firestoreId) {
+      deleteDoc(doc(db, 'mealPlans', draft.firestoreId)).catch(() => {});
+    }
+  }
+
+  const keptExisting = existing.filter(
+    (p) => !(p.planStatus === 'active' && !p.confirmed && p.weekStartDate === weekStartDate)
+  );
+
+  // Archive all previous active plans locally (never overwrite past weeks!)
+  const archivedExisting = keptExisting.map((p) =>
+    p.planStatus === 'active' ? { ...p, planStatus: 'archived', status: 'archived' } : p
   );
 
   const newPlanRecord = {
@@ -289,12 +320,14 @@ export async function saveNewWeeklyMealPlanVersion({
     healthProfileSnapshot,
     dailyMeals: generatedPlan.days,
     days: generatedPlan.days,
+    confirmed: false,
+    confirmedAt: null,
     planStatus: 'active',
     status: 'active',
   };
 
   // Archive prior active adaptive plans in Firestore (non-destructive update)
-  for (const prev of existing.filter((p) => p.planStatus === 'active' && p.firestoreId)) {
+  for (const prev of keptExisting.filter((p) => p.planStatus === 'active' && p.firestoreId)) {
     updateDoc(doc(db, 'mealPlans', prev.firestoreId), {
       planStatus: 'archived',
       status: 'archived',
@@ -365,4 +398,129 @@ export async function updateActiveWeeklyMealPlan(uid, updatedPlan) {
   }
 
   return updatedWithSync;
+}
+
+/**
+ * Permanently mark the current active weekly meal plan as Confirmed (`confirmed: true`)
+ * in localStorage and Firestore so refreshing the page keeps Confirm & Generate locked.
+ */
+export async function confirmActiveWeeklyMealPlan(uid, activePlan) {
+  if (!uid || !activePlan) return activePlan;
+
+  const nowIso = new Date().toISOString();
+  const confirmedPlan = {
+    ...activePlan,
+    confirmed: true,
+    confirmedAt: nowIso,
+    planStatus: 'active',
+    status: 'active',
+    updatedAt: nowIso,
+  };
+
+  const existing = readLocalPlans(uid);
+  const nextList = existing.some(
+    (p) => p.id === activePlan.id || (p.firestoreId && p.firestoreId === activePlan.firestoreId)
+  )
+    ? existing.map((p) =>
+        p.id === activePlan.id || (p.firestoreId && p.firestoreId === activePlan.firestoreId)
+          ? confirmedPlan
+          : p
+      )
+    : [confirmedPlan, ...existing];
+
+  writeLocalPlans(uid, nextList);
+
+  const fsId =
+    activePlan.firestoreId ||
+    (!String(activePlan.id || '').startsWith('weekly_') && !String(activePlan.id || '').startsWith('plan_')
+      ? activePlan.id
+      : null);
+
+  if (fsId) {
+    try {
+      await Promise.race([
+        updateDoc(doc(db, 'mealPlans', fsId), {
+          confirmed: true,
+          confirmedAt: nowIso,
+          updatedAt: serverTimestamp(),
+        }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Firestore timeout')), 2000)),
+      ]);
+    } catch (err) {
+      console.warn('Firestore confirm mealPlan sync deferred, saved locally:', err.message);
+    }
+  } else {
+    // Legacy local plan without a Firestore document yet — persist it now as confirmed
+    try {
+      const docRef = await Promise.race([
+        addDoc(collection(db, 'mealPlans'), {
+          ...confirmedPlan,
+          userId: uid,
+          clientId: uid,
+          planSource: 'adaptive_weekly',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Firestore timeout')), 2000)),
+      ]);
+      if (docRef?.id) {
+        confirmedPlan.firestoreId = docRef.id;
+        writeLocalPlans(
+          uid,
+          nextList.map((p) => (p.id === confirmedPlan.id ? confirmedPlan : p))
+        );
+      }
+    } catch {}
+  }
+
+  return confirmedPlan;
+}
+
+/**
+ * Delete / reset ONLY the current active weekly meal plan so the user can start fresh
+ * and generate a new plan, while preserving all archived previous weeks in Plan History.
+ */
+export async function resetCurrentWeeklyMealPlan(uid, activePlan) {
+  if (!uid) return { activePlan: null, historyPlans: [] };
+
+  const existing = readLocalPlans(uid);
+  const remainingHistory = existing
+    .filter((p) => {
+      if (!activePlan) return p.planStatus !== 'active';
+      const sameId = p.id === activePlan.id;
+      const sameFsId = activePlan.firestoreId && p.firestoreId === activePlan.firestoreId;
+      return !sameId && !sameFsId && p.planStatus !== 'active';
+    })
+    .map((p) => ({ ...p, planStatus: 'archived', status: 'archived' }));
+
+  writeLocalPlans(uid, remainingHistory);
+
+  const fsId =
+    activePlan?.firestoreId ||
+    (activePlan?.id &&
+    !String(activePlan.id).startsWith('weekly_') &&
+    !String(activePlan.id).startsWith('plan_')
+      ? activePlan.id
+      : null);
+
+  if (fsId) {
+    try {
+      await Promise.race([
+        deleteDoc(doc(db, 'mealPlans', fsId)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Firestore timeout')), 2000)),
+      ]);
+    } catch (err) {
+      // Fallback: mark reset/deleted if delete fails offline
+      updateDoc(doc(db, 'mealPlans', fsId), {
+        planStatus: 'reset',
+        status: 'reset',
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+  }
+
+  return {
+    activePlan: null,
+    historyPlans: remainingHistory,
+  };
 }

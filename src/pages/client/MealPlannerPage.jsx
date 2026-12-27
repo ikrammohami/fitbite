@@ -25,6 +25,7 @@ import {
   RefreshCw,
   Send,
   Sparkles,
+  Trash2,
   UserCheck,
   Utensils,
   X,
@@ -49,10 +50,12 @@ import {
 } from '../../utils/mealPlanGenerator';
 import { assessHealthProfile, calculateCalorieTarget, evaluateFood } from '../../utils/recommendationEngine';
 import {
+  confirmActiveWeeklyMealPlan,
   formatShortDate,
   getWeekBoundsMYT,
   isWeeklyReassessmentDue,
   loadUserWeeklyMealPlans,
+  resetCurrentWeeklyMealPlan,
   saveNewWeeklyMealPlanVersion,
   updateActiveWeeklyMealPlan,
 } from '../../utils/weeklyMealPlanService';
@@ -213,8 +216,12 @@ export default function MealPlannerPage() {
   const [expandedHistoryId, setExpandedHistoryId] = useState(null);
   const [reassessModalOpen, setReassessModalOpen] = useState(false);
   const [regenerateConfirmOpen, setRegenerateConfirmOpen] = useState(false);
+  const [resetPlanConfirmOpen, setResetPlanConfirmOpen] = useState(false);
+  const [resettingPlan, setResettingPlan] = useState(false);
   const [replaceModalTarget, setReplaceModalTarget] = useState(null); // { dayName, mealType, currentMeal }
   const [generatingWeekly, setGeneratingWeekly] = useState(false);
+
+  const isPlanConfirmed = Boolean(autoPlan?.confirmed) || planConfirmed;
   useEffect(() => {
     if (currentUser?.uid) {
       localStorage.setItem(`fitbite_checkedGrocery_${currentUser.uid}`, JSON.stringify(checkedGrocery));
@@ -398,6 +405,7 @@ export default function MealPlannerPage() {
           if (active) {
             if (loadedWeekly.activePlan) {
               setAutoPlan(loadedWeekly.activePlan);
+              setPlanConfirmed(Boolean(loadedWeekly.activePlan.confirmed));
               setHistoryPlans(loadedWeekly.historyPlans || []);
             } else {
               // Preserve any legacy pre-existing saved plan without silently generating a new one
@@ -407,6 +415,7 @@ export default function MealPlannerPage() {
                 if (rawLegacy?.days?.length > 0) legacySaved = rawLegacy;
               } catch { }
               setAutoPlan(legacySaved);
+              setPlanConfirmed(Boolean(legacySaved?.confirmed));
               setHistoryPlans(loadedWeekly.historyPlans || []);
             }
           }
@@ -698,7 +707,6 @@ export default function MealPlannerPage() {
       replacementFood,
     });
     setAutoPlan(updated);
-    setPlanConfirmed(false);
     setReplaceModalTarget(null);
     if (currentUser?.uid) {
       await updateActiveWeeklyMealPlan(currentUser.uid, updated);
@@ -718,7 +726,6 @@ export default function MealPlannerPage() {
       databaseFoods: foods || [],
     });
     setAutoPlan(updated);
-    setPlanConfirmed(false);
     setReplaceModalTarget(null);
     if (currentUser?.uid) {
       await updateActiveWeeklyMealPlan(currentUser.uid, updated);
@@ -782,7 +789,13 @@ export default function MealPlannerPage() {
       return;
     }
 
-    // Rule 2: Prevent duplicate meal plan generation for the same week unless explicitly confirmed
+    // Rule 2: Once confirmed, whole-week regeneration is locked until the user explicitly deletes/resets the current plan
+    if (isPlanConfirmed) {
+      setResetPlanConfirmOpen(true);
+      return;
+    }
+
+    // Rule 3: Prevent duplicate draft generation for the same week unless explicitly confirmed
     if (autoPlan && autoPlan.weekStartDate === weekStartDate) {
       setRegenerateConfirmOpen(true);
       return;
@@ -792,23 +805,75 @@ export default function MealPlannerPage() {
   }
 
   async function handleConfirmAndSendTelegram() {
-    if (planConfirmed) return;
+    if (isPlanConfirmed) return;
     if (!currentUser?.uid) {
       setLoginModalOpen(true);
       return;
     }
     if (!autoPlan) return;
+
+    const confirmedPlan = await confirmActiveWeeklyMealPlan(currentUser.uid, autoPlan);
+    setAutoPlan(confirmedPlan);
     setPlanConfirmed(true);
-    await handleApplyAutoPlanToCalendar();
-    localStorage.setItem(`fitbite_autoPlan_${currentUser.uid}`, JSON.stringify(autoPlan));
+
+    // Clear previous auto-applied calendar items before applying so calendar items never duplicate
+    const keptManualItems = items.filter((it) => it.foodId !== 'auto_food' && !String(it.id || '').startsWith('item_auto_'));
+    const newItems = [...keptManualItems];
+    confirmedPlan.days.forEach((dayObj) => {
+      for (const [mealType, mealData] of Object.entries(dayObj.meals)) {
+        newItems.push({
+          id: 'item_auto_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
+          mealPlanId: planId || 'local_plan',
+          dayOfWeek: dayObj.day,
+          mealType: mealType.toLowerCase(),
+          foodId: 'auto_food',
+          foodName: mealData.name,
+          calories: mealData.calories,
+          protein: mealData.protein ?? 0,
+          carbs: mealData.carbs ?? 0,
+          fat: mealData.fat ?? 0,
+          quantity: 1,
+          createdAt: new Date().toISOString(),
+        });
+      }
+    });
+    setItems(newItems);
+    localStorage.setItem(`fitbite_mealPlan_${currentUser.uid}`, JSON.stringify(newItems));
+    setAppliedSuccess(true);
+    setTimeout(() => setAppliedSuccess(false), 4000);
+
     if (!healthProfile?.telegramChatId) {
-      setLogToast('Plan applied to calendar! Connect your Telegram bot to also receive reminders.');
+      setLogToast('Weekly Meal Plan confirmed & locked for this week! Connect Telegram to also receive scheduled reminders.');
       setTimeout(() => setLogToast(''), 5000);
       return;
     }
-    syncAutoPlanToTelegram(currentUser.uid, autoPlan);
-    setLogToast('Meal plan confirmed, applied to your calendar, and sent to Telegram!');
+    syncAutoPlanToTelegram(currentUser.uid, confirmedPlan);
+    setLogToast('Weekly Meal Plan confirmed, locked for this week, and sent to Telegram!');
     setTimeout(() => setLogToast(''), 4500);
+  }
+
+  async function handleResetCurrentPlanConfirmed() {
+    if (!currentUser?.uid) return;
+    setResettingPlan(true);
+    try {
+      const res = await resetCurrentWeeklyMealPlan(currentUser.uid, autoPlan);
+      setAutoPlan(null);
+      setPlanConfirmed(false);
+      setAppliedSuccess(false);
+      setHistoryPlans(res.historyPlans || []);
+
+      // Remove auto-applied items from manual calendar while preserving any hand-added items
+      const keptManualItems = items.filter((it) => it.foodId !== 'auto_food' && !String(it.id || '').startsWith('item_auto_'));
+      setItems(keptManualItems);
+      localStorage.setItem(`fitbite_mealPlan_${currentUser.uid}`, JSON.stringify(keptManualItems));
+
+      setResetPlanConfirmOpen(false);
+      setAutoSubTab('today');
+      setLogToast('Current weekly meal plan deleted & reset! You can now configure and generate a new weekly plan.');
+      setTimeout(() => setLogToast(''), 4500);
+    } finally {
+      setResettingPlan(false);
+    }
   }
 
   function handleExportAutoPlanPDF() {
@@ -1399,9 +1464,14 @@ export default function MealPlannerPage() {
               <div className="auto-plan-title-wrap">
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                   <h2 style={{ margin: 0 }}>Adaptive Weekly Meal Plan</h2>
-                  {autoPlan && (
-                    <span className="badge badge-success" style={{ fontSize: '0.72rem', fontWeight: 700 }}>
-                      Active Plan {autoPlan.weekStartDate ? `· ${formatShortDate(autoPlan.weekStartDate)} – ${formatShortDate(autoPlan.weekEndDate)}` : ''}
+                  {autoPlan && isPlanConfirmed && (
+                    <span className="badge badge-success" style={{ fontSize: '0.73rem', fontWeight: 700 }}>
+                      ✓ Confirmed Active Plan {autoPlan.weekStartDate ? `· ${formatShortDate(autoPlan.weekStartDate)} – ${formatShortDate(autoPlan.weekEndDate)}` : ''}
+                    </span>
+                  )}
+                  {autoPlan && !isPlanConfirmed && (
+                    <span className="badge badge-warning" style={{ fontSize: '0.73rem', fontWeight: 700 }}>
+                      Draft Preview {autoPlan.weekStartDate ? `· ${formatShortDate(autoPlan.weekStartDate)} – ${formatShortDate(autoPlan.weekEndDate)}` : '· Review & Confirm'}
                     </span>
                   )}
                 </div>
@@ -1409,77 +1479,102 @@ export default function MealPlannerPage() {
                   Personalized 7-day schedule using verified Food Database items evaluated against your latest BMI, dietary preferences, medical conditions, and restrictions.
                 </p>
               </div>
-              <div className="auto-plan-actions">
-                <button
-                  type="button"
-                  id="export-pdf-btn"
-                  className="btn btn-primary"
-                  onClick={handleExportAutoPlanPDF}
-                  disabled={!autoPlan}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', background: '#059669', borderColor: '#059669', opacity: autoPlan ? 1 : 0.55 }}
-                >
-                  <Download size={16} />
-                  <span>Download / Print PDF</span>
-                </button>
-                <button
-                  type="button"
-                  id="confirm-telegram-btn"
-                  className="btn btn-primary"
-                  onClick={handleConfirmAndSendTelegram}
-                  disabled={!autoPlan || planConfirmed}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '0.5rem',
-                    opacity: !autoPlan || planConfirmed ? 0.65 : 1,
-                    cursor: !autoPlan || planConfirmed ? 'not-allowed' : 'pointer',
-                  }}
-                >
-                  <CheckCircle size={16} />
-                  <span>{planConfirmed ? 'Plan Confirmed' : 'Confirm Meal Plan'}</span>
-                </button>
-              </div>
+              {autoPlan && (
+                <div className="auto-plan-actions" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    id="export-pdf-btn"
+                    className="btn btn-primary"
+                    onClick={handleExportAutoPlanPDF}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', background: '#059669', borderColor: '#059669' }}
+                  >
+                    <Download size={16} />
+                    <span>Download / Print PDF</span>
+                  </button>
+
+                  {/* Stage 2 ONLY: Confirm Meal Plan button disappears permanently once confirmed! */}
+                  {!isPlanConfirmed && (
+                    <button
+                      type="button"
+                      id="confirm-telegram-btn"
+                      className="btn btn-primary"
+                      onClick={handleConfirmAndSendTelegram}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}
+                    >
+                      <CheckCircle size={16} />
+                      <span>Confirm Meal Plan</span>
+                    </button>
+                  )}
+
+                  {/* Delete / Reset button to clear current plan and start fresh */}
+                  <button
+                    type="button"
+                    id="reset-weekly-plan-btn"
+                    className="btn btn-outline"
+                    onClick={() => setResetPlanConfirmOpen(true)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.45rem',
+                      color: '#DC2626',
+                      borderColor: '#FCA5A5',
+                      background: '#FFF5F5',
+                      fontWeight: 600,
+                    }}
+                  >
+                    <Trash2 size={15} />
+                    <span>{isPlanConfirmed ? 'Delete / Reset Plan' : 'Discard Draft'}</span>
+                  </button>
+                </div>
+              )}
             </div>
 
-            {planConfirmed && (
+            {autoPlan && isPlanConfirmed && (
               <div
-                role="alert"
+                role="status"
                 style={{
                   display: 'flex',
                   alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
                   gap: '0.6rem',
-                  padding: '0.75rem 1rem',
-                  marginBottom: '1rem',
+                  padding: '0.8rem 1.05rem',
+                  marginTop: '0.85rem',
                   borderRadius: '10px',
-                  background: '#FEF3C7',
-                  border: '1px solid #F59E0B',
-                  color: '#92400E',
-                  fontSize: '0.875rem',
+                  background: '#ECFDF5',
+                  border: '1px solid #86EFAC',
+                  color: '#065F46',
+                  fontSize: '0.85rem',
                   fontWeight: 500,
                 }}
               >
-                <AlertTriangle size={18} color="#D97706" style={{ flexShrink: 0 }} />
-                <span>
-                  {healthProfile?.telegramChatId
-                    ? 'This meal plan has already been confirmed and sent to Telegram. Regenerate or swap a meal if you want to confirm a new plan.'
-                    : 'This meal plan is confirmed on your calendar, but your Telegram is not connected yet. '}
-                  {!healthProfile?.telegramChatId && currentUser?.uid && (
-                    <a
-                      href={`https://t.me/FitBiteMealReminderBot?start=${currentUser.uid}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      style={{ color: '#0369A1', fontWeight: 700, textDecoration: 'underline' }}
-                    >
-                      Connect Telegram Bot →
-                    </a>
-                  )}
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+                  <CheckCircle size={18} color="#16A34A" style={{ flexShrink: 0 }} />
+                  <span>
+                    <strong>Locked &amp; Confirmed for This Week</strong>
+                    {autoPlan.focus ? ` (${PLAN_FOCUS_OPTIONS.find((o) => o.id === autoPlan.focus)?.label || autoPlan.focus} · ${autoPlan.targetCalories || targetCalories} kcal/day)` : ''}.
+                    {' '}You can still swap individual meals below, or click <strong>Delete / Reset Plan</strong> if you want to create a brand-new plan.
+                    {!healthProfile?.telegramChatId && currentUser?.uid && (
+                      <>
+                        {' '}
+                        <a
+                          href={`https://t.me/FitBiteMealReminderBot?start=${currentUser.uid}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{ color: '#0369A1', fontWeight: 700, textDecoration: 'underline' }}
+                        >
+                          Connect Telegram Bot →
+                        </a>
+                      </>
+                    )}
+                  </span>
+                </div>
               </div>
             )}
 
             {/* Notification when plan applied to calendar */}
             {appliedSuccess && (
-              <div className="profile-inline-alert" style={{ marginBottom: '1rem' }}>
+              <div className="profile-inline-alert" style={{ marginTop: '0.85rem' }}>
                 <div className="profile-inline-alert-main">
                   <CheckCircle size={18} color="#059669" />
                   <div>
@@ -1500,57 +1595,59 @@ export default function MealPlannerPage() {
               </div>
             )}
 
-            {/* Config & Regeneration Controls */}
-            <div className="auto-plan-config-row">
-              <div className="form-group" style={{ marginBottom: 0 }}>
-                <label className="form-label" htmlFor="plan-focus-select" style={{ fontSize: '11px' }}>Dietary Focus</label>
-                <select
-                  id="plan-focus-select"
-                  className="form-select"
-                  value={planFocus}
-                  onChange={(e) => setPlanFocus(e.target.value)}
-                >
-                  {PLAN_FOCUS_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>{opt.label} — {opt.desc}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="form-group" style={{ marginBottom: 0 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <label className="form-label" htmlFor="target-cals-input" style={{ fontSize: '11px', margin: 0 }}>Daily Calories (kcal)</label>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-xs"
-                    onClick={handleCalculateTargetFromProfile}
-                    title="Calculate based on your BMR & TDEE from your Health Profile"
-                    style={{ padding: '0 4px', fontSize: '10px', color: 'var(--color-primary)', fontWeight: 600 }}
+            {/* Config & Generation Controls — ONLY visible before confirming (Stage 1 & Stage 2 Draft)! */}
+            {!isPlanConfirmed && (
+              <div className="auto-plan-config-row" style={{ marginTop: '0.9rem' }}>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label className="form-label" htmlFor="plan-focus-select" style={{ fontSize: '11px' }}>Dietary Focus</label>
+                  <select
+                    id="plan-focus-select"
+                    className="form-select"
+                    value={planFocus}
+                    onChange={(e) => setPlanFocus(e.target.value)}
                   >
-                    Calculate Target
-                  </button>
+                    {PLAN_FOCUS_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>{opt.label} — {opt.desc}</option>
+                    ))}
+                  </select>
                 </div>
-                <input
-                  id="target-cals-input"
-                  type="number"
-                  min="1000"
-                  max="5000"
-                  step="50"
-                  className="form-input"
-                  value={targetCalories}
-                  onChange={(e) => setTargetCalories(e.target.value)}
-                />
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <label className="form-label" htmlFor="target-cals-input" style={{ fontSize: '11px', margin: 0 }}>Daily Calories (kcal)</label>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-xs"
+                      onClick={handleCalculateTargetFromProfile}
+                      title="Calculate based on your BMR & TDEE from your Health Profile"
+                      style={{ padding: '0 4px', fontSize: '10px', color: 'var(--color-primary)', fontWeight: 600 }}
+                    >
+                      Calculate Target
+                    </button>
+                  </div>
+                  <input
+                    id="target-cals-input"
+                    type="number"
+                    min="1000"
+                    max="5000"
+                    step="50"
+                    className="form-input"
+                    value={targetCalories}
+                    onChange={(e) => setTargetCalories(e.target.value)}
+                  />
+                </div>
+                <button
+                  type="button"
+                  id="regenerate-plan-btn"
+                  className="btn btn-primary"
+                  onClick={handleGenerateNewAutoPlan}
+                  disabled={generatingWeekly}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', height: '42px', whiteSpace: 'nowrap' }}
+                >
+                  <RefreshCw size={15} />
+                  <span>{generatingWeekly ? 'Generating...' : autoPlan ? 'Re-roll Draft Plan' : 'Generate Weekly Meal Plan'}</span>
+                </button>
               </div>
-              <button
-                type="button"
-                id="regenerate-plan-btn"
-                className="btn btn-primary"
-                onClick={handleGenerateNewAutoPlan}
-                disabled={generatingWeekly}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', height: '42px', whiteSpace: 'nowrap' }}
-              >
-                <RefreshCw size={15} />
-                <span>{generatingWeekly ? 'Generating...' : autoPlan ? 'Generate Weekly Meal Plan' : 'Generate Weekly Meal Plan'}</span>
-              </button>
-            </div>
+            )}
           </div>
 
           {/* Empty State when no plan generated yet (never silently auto-generated on open) */}
@@ -2494,15 +2591,13 @@ export default function MealPlannerPage() {
       {regenerateConfirmOpen && (
         <div className="confirm-dialog-overlay" onClick={() => setRegenerateConfirmOpen(false)}>
           <div className="confirm-dialog" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 460 }}>
-            <div className="confirm-dialog-title">Regenerate This Week&apos;s Meal Plan?</div>
+            <div className="confirm-dialog-title">Re-roll Draft Meal Plan?</div>
             <div className="confirm-dialog-body">
-              You already have an active meal plan for this week (<strong>{formatShortDate(getWeekBoundsMYT().weekStartDate)} – {formatShortDate(getWeekBoundsMYT().weekEndDate)}</strong>).
-              <br /><br />
-              If you regenerate, your previous plan version will be safely archived in <strong>Plan History</strong> and a fresh 7-day plan will become active.
+              Replace your current unconfirmed draft for <strong>{formatShortDate(getWeekBoundsMYT().weekStartDate)} – {formatShortDate(getWeekBoundsMYT().weekEndDate)}</strong> with a newly generated 7-day draft?
             </div>
             <div className="confirm-dialog-actions">
               <button type="button" className="btn btn-ghost" onClick={() => setRegenerateConfirmOpen(false)}>
-                Keep Current Plan
+                Keep Current Draft
               </button>
               <button
                 type="button"
@@ -2510,7 +2605,53 @@ export default function MealPlannerPage() {
                 onClick={() => executeWeeklyPlanGeneration()}
                 disabled={generatingWeekly}
               >
-                {generatingWeekly ? 'Generating...' : 'Yes, Regenerate'}
+                {generatingWeekly ? 'Generating...' : 'Yes, Re-roll Draft'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete / Reset Current Weekly Plan Confirmation Dialog */}
+      {resetPlanConfirmOpen && (
+        <div className="confirm-dialog-overlay" onClick={() => setResetPlanConfirmOpen(false)}>
+          <div className="confirm-dialog" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 460 }}>
+            <div className="confirm-dialog-icon">
+              <AlertTriangle size={22} color="#DC2626" />
+            </div>
+            <div className="confirm-dialog-title">
+              {isPlanConfirmed ? 'Delete & Reset This Week’s Meal Plan?' : 'Discard Draft Meal Plan?'}
+            </div>
+            <div className="confirm-dialog-body">
+              {isPlanConfirmed ? (
+                <>
+                  This will remove your current week&apos;s confirmed meal plan
+                  {autoPlan?.weekStartDate ? ` (${formatShortDate(autoPlan.weekStartDate)} – ${formatShortDate(autoPlan.weekEndDate)})` : ''} and unlock the generator so you can configure and create a new weekly plan.
+                  <br /><br />
+                  <span style={{ fontSize: '0.82rem', color: '#065F46' }}>
+                    ✓ Your archived previous weeks in <strong>Plan History</strong> will remain safely preserved.
+                  </span>
+                </>
+              ) : (
+                <>This will discard your current unconfirmed draft so you can configure and generate a fresh weekly plan.</>
+              )}
+            </div>
+            <div className="confirm-dialog-actions">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => setResetPlanConfirmOpen(false)}
+                disabled={resettingPlan}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={handleResetCurrentPlanConfirmed}
+                disabled={resettingPlan}
+              >
+                {resettingPlan ? 'Resetting...' : isPlanConfirmed ? 'Yes, Delete & Reset' : 'Yes, Discard Draft'}
               </button>
             </div>
           </div>
