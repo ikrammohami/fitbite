@@ -635,6 +635,104 @@ export default function DietaryLogPage() {
               const dayPlan = savedPlan.days.find((d) => d.day === dayName);
               if (!dayPlan?.meals) return null;
 
+              function normalizeFoodTokens(name = '') {
+                let s = String(name || '')
+                  .toLowerCase()
+                  .replace(/\([^)]*\)/g, ' ') // strip portion/modifier notes like (1 keping), (Tanpa Kulit)
+                  .replace(/[^a-z0-9\s]/g, ' ');
+
+                // Normalize multi-word & single-word BM <-> English food equivalents
+                const phraseMap = [
+                  [/\b(gandum penuh|whole\s*wheat|wholemeal)\b/g, ' wholewheat '],
+                  [/\b(beras perang|brown rice)\b/g, ' brownrice '],
+                  [/\b(mee hoon|meehoon|bihun|rice vermicelli)\b/g, ' bihun '],
+                  [/\b(ubi keledek|sweet potato)\b/g, ' sweetpotato '],
+                  [/\b(kacang kuda|chickpeas?|garbanzo)\b/g, ' chickpea '],
+                  [/\b(kacang soya|soy\s*milk|soya\s*bean)\b/g, ' soya '],
+                  [/\b(jambu batu|guava)\b/g, ' jambu '],
+                  [/\b(air kelapa|coconut water)\b/g, ' kelapa '],
+                  [/\b(air barli|barley(?:\s+water|\s+drink)?)\b/g, ' barli '],
+                  [/\b(lobak merah|carrots?)\b/g, ' carrot '],
+                  [/\b(popia basah|fresh spring rolls?)\b/g, ' popia '],
+                  [/\b(chapati|capati)\b/g, ' capati '],
+                  [/\b(dhal|dalca|dal|lentils?)\b/g, ' dhal '],
+                  [/\b(kuah|gravy|curry)\b/g, ' gravy '],
+                  [/\b(ayam|chicken)\b/g, ' ayam '],
+                  [/\b(ikan|fish)\b/g, ' ikan '],
+                  [/\b(daging|beef)\b/g, ' daging '],
+                  [/\b(udang|prawns?|shrimps?)\b/g, ' udang '],
+                  [/\b(telur|eggs?)\b/g, ' telur '],
+                  [/\b(tauhu|tofu)\b/g, ' tauhu '],
+                  [/\b(tempe|tempeh)\b/g, ' tempe '],
+                  [/\b(bakar|panggang|grilled|roasted)\b/g, ' bakar '],
+                  [/\b(rebus|boiled)\b/g, ' rebus '],
+                  [/\b(kukus|stim|steamed)\b/g, ' kukus '],
+                  [/\b(tumis|stir\s*fry|stir\s*fried|sauteed)\b/g, ' tumis '],
+                  [/\b(bubur|porridge|congee)\b/g, ' bubur '],
+                  [/\b(nasi|rice)\b/g, ' nasi '],
+                  [/\b(sayur(?:\s*sayuran)?|vegetables?|veggies?|greens?)\b/g, ' sayur '],
+                  [/\b(bayam|spinach)\b/g, ' bayam '],
+                  [/\b(kangkung|water spinach)\b/g, ' kangkung '],
+                  [/\b(sawi|choy sum|mustard)\b/g, ' sawi '],
+                  [/\b(taugeh|bean sprouts?)\b/g, ' taugeh '],
+                  [/\b(betik|papaya)\b/g, ' betik '],
+                  [/\b(pisang|bananas?)\b/g, ' pisang '],
+                  [/\b(susu|milk)\b/g, ' susu '],
+                  [/\b(teh|tea)\b/g, ' teh '],
+                  [/\b(kopi|coffee)\b/g, ' kopi '],
+                ];
+
+                for (const [regex, rep] of phraseMap) {
+                  s = s.replace(regex, rep);
+                }
+
+                const stopWords = new Set([
+                  'with', 'and', 'dan', 'dengan', 'bersama', 'tanpa', 'without', 'kurang', 'less',
+                  'low', 'rendah', 'lemak', 'garam', 'gula', 'minyak', 'segar', 'fresh', 'kampung',
+                  'suam', 'warm', 'kosong', 'unsweetened', 'plain', 'air', 'sup', 'soup', 'the', 'a',
+                ]);
+
+                return Array.from(
+                  new Set(
+                    s
+                      .split(/\s+/)
+                      .map((t) => t.trim())
+                      .filter((t) => t.length >= 2 && !stopWords.has(t) && !/^\d+$/.test(t))
+                  )
+                );
+              }
+
+              function doesActualMatchPlanned(actualItem, plannedMealObj) {
+                const plannedName = plannedMealObj?.name || '';
+                const actualName = actualItem?.foodName || '';
+                if (!plannedName || plannedName === '—' || !actualName) return false;
+
+                if (
+                  actualItem?.foodId &&
+                  plannedMealObj?.foodId &&
+                  actualItem.foodId === plannedMealObj.foodId
+                ) {
+                  return true;
+                }
+
+                const cleanPlanned = plannedName.toLowerCase().replace(/\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+                const cleanActual = actualName.toLowerCase().replace(/\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+                if (cleanActual === cleanPlanned || cleanActual.includes(cleanPlanned) || cleanPlanned.includes(cleanActual)) {
+                  return true;
+                }
+
+                const pTokens = normalizeFoodTokens(plannedName);
+                const aTokens = normalizeFoodTokens(actualName);
+                if (pTokens.length === 0 || aTokens.length === 0) return false;
+
+                const aSet = new Set(aTokens);
+                const overlap = pTokens.filter((t) => aSet.has(t)).length;
+                const minLen = Math.min(pTokens.length, aTokens.length);
+
+                if (minLen === 1) return overlap === 1;
+                return overlap >= 2 && overlap / minLen >= 0.6;
+              }
+
               const slots = ['Breakfast', 'Lunch', 'Dinner', 'Snack'];
               return (
                 <div className="card">
@@ -654,14 +752,13 @@ export default function DietaryLogPage() {
                       </thead>
                       <tbody>
                         {slots.map((slot) => {
-                          const planned = dayPlan.meals[slot]?.name || '—';
+                          const plannedObj = dayPlan.meals[slot];
+                          const planned = plannedObj?.name || '—';
                           const actualItems = grouped[slot.toLowerCase()] || [];
                           const actualText = actualItems.length > 0
                             ? actualItems.map((i) => i.foodName).join(', ')
                             : 'Not logged yet';
-                          const isFollowed = actualItems.some(
-                            (i) => i.foodName?.toLowerCase() === planned.toLowerCase()
-                          );
+                          const isFollowed = actualItems.some((i) => doesActualMatchPlanned(i, plannedObj));
                           const status = actualItems.length === 0
                             ? { label: 'Pending', bg: '#F3F4F6', color: '#6B7280' }
                             : isFollowed

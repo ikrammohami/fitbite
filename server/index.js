@@ -214,7 +214,7 @@ app.post('/api/gemini/parse-log', async (req, res) => {
     const { text } = req.body;
     const prompt = `
 You are an expert clinical nutrition assistant. Parse the following dietary meal entry and return ONLY a valid JSON object with these fields:
-- foodName: clean name of the dish/food (string)
+- foodName: clean name of the dish/food — preserve authentic Malaysian / Bahasa Melayu dish names as entered by the user (e.g. keep "Capati Gandum Penuh & Kuah Dhal", "Ayam Percik Bakar", "Nasi Lemak", "Teh O Kosong" instead of translating them into English) (string)
 - foodCategory: type/kind of food e.g. "Malaysian Rice Dish", "Beverage", "Fast Food", "Salad", "High-Protein Snack" (string)
 - calories: estimated total calories (number in kcal)
 - protein: protein in grams (number)
@@ -691,7 +691,7 @@ async function pollTelegramUpdates() {
 async function parseFoodTextWithGemini(text) {
   const prompt = `You are a Malaysian nutrition expert. Parse this meal description and return ONLY valid JSON with these fields:
 {
-  "foodName": "clean food name (string)",
+  "foodName": "clean food name — preserve Malaysian / Bahasa Melayu dish names as entered without translating to English (string)",
   "calories": estimated_calories_number,
   "protein": protein_grams_number,
   "carbs": carbs_grams_number,
