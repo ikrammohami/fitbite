@@ -149,6 +149,7 @@ export default function DietaryLogPage() {
 
   async function handleSave(e) {
     e.preventDefault();
+    if (!currentUser?.uid) return;
     setSaving(true);
     const userKey = currentUser?.uid || 'guest';
     const newLog = {
@@ -245,7 +246,10 @@ export default function DietaryLogPage() {
         actionSuggestion: parsed.actionSuggestion || '',
         mealType: parsed.mealType || 'lunch',
       });
-      setShowForm(true);
+      // Only open the Add Log Entry form for signed-in users (guests see AI Breakdown preview only)
+      if (currentUser?.uid) {
+        setShowForm(true);
+      }
     } catch {
       setNlError('AI service is temporarily busy or unreachable. Please try again in a few seconds, or enter your meal manually below.');
     } finally {
@@ -300,36 +304,40 @@ export default function DietaryLogPage() {
         />
       )}
 
-      {/* Date + Actions */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', marginBottom: '1.5rem', flexWrap: 'wrap' }}>
-        <input
-          type="date"
-          id="log-date"
-          className="form-input"
-          style={{ width: 'auto' }}
-          value={date}
-          max={today()}
-          onChange={(e) => setDate(e.target.value)}
-        />
-        <button id="add-log-btn" className="btn btn-primary" onClick={() => setShowForm(true)}>
-          <PlusCircle size={15} aria-hidden="true" />Add Entry
-        </button>
-      </div>
-
-      {/* Daily Totals */}
-      <div className="stat-grid" style={{ marginBottom: '1.5rem' }}>
-        {[
-          { label: 'Calories', value: Math.round(totals.calories), unit: 'kcal' },
-          { label: 'Protein', value: totals.protein.toFixed(1), unit: 'g' },
-          { label: 'Carbs', value: totals.carbs.toFixed(1), unit: 'g' },
-          { label: 'Fat', value: totals.fat.toFixed(1), unit: 'g' },
-        ].map((s) => (
-          <div key={s.label} className="stat-card">
-            <div className="stat-label">{s.label}</div>
-            <div className="stat-value">{s.value}<span className="stat-unit">{s.unit}</span></div>
+      {/* Date + Actions & Daily Totals (Signed-in users only) */}
+      {currentUser && (
+        <>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', marginBottom: '1.5rem', flexWrap: 'wrap' }}>
+            <input
+              type="date"
+              id="log-date"
+              className="form-input"
+              style={{ width: 'auto' }}
+              value={date}
+              max={today()}
+              onChange={(e) => setDate(e.target.value)}
+            />
+            <button id="add-log-btn" className="btn btn-primary" onClick={() => setShowForm(true)}>
+              <PlusCircle size={15} aria-hidden="true" />Add Entry
+            </button>
           </div>
-        ))}
-      </div>
+
+          {/* Daily Totals */}
+          <div className="stat-grid" style={{ marginBottom: '1.5rem' }}>
+            {[
+              { label: 'Calories', value: Math.round(totals.calories), unit: 'kcal' },
+              { label: 'Protein', value: totals.protein.toFixed(1), unit: 'g' },
+              { label: 'Carbs', value: totals.carbs.toFixed(1), unit: 'g' },
+              { label: 'Fat', value: totals.fat.toFixed(1), unit: 'g' },
+            ].map((s) => (
+              <div key={s.label} className="stat-card">
+                <div className="stat-label">{s.label}</div>
+                <div className="stat-value">{s.value}<span className="stat-unit">{s.unit}</span></div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
 
       {/* AI NL Input */}
       <div className="card" style={{ marginBottom: '1.5rem' }}>
@@ -481,12 +489,32 @@ export default function DietaryLogPage() {
                 </div>
               </div>
             )}
+            {/* Guest CTA inside AI Breakdown Ready card */}
+            {!currentUser && (
+              <div style={{
+                marginTop: '0.85rem',
+                paddingTop: '0.85rem',
+                borderTop: '1px solid #BBF7D0',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '0.6rem',
+              }}>
+                <span style={{ fontSize: '0.84rem', color: '#14532D', fontWeight: 600 }}>
+                  Sign in to save this meal to your daily food log.
+                </span>
+                <Link to="/login" className="btn btn-primary btn-sm" style={{ textDecoration: 'none' }}>
+                  Sign In to Save Log →
+                </Link>
+              </div>
+            )}
           </div>
         )}
       </div>
 
-      {/* Manual Add Form */}
-      {showForm && (
+      {/* Manual Add Form (Signed-in users only) */}
+      {currentUser && showForm && (
         <div className="card" style={{ marginBottom: '1.5rem' }}>
           <div className="card-header">
             <h3 className="card-title">
@@ -571,8 +599,8 @@ export default function DietaryLogPage() {
         </div>
       )}
 
-      {/* Logs by Meal Type */}
-      {loading ? (
+      {/* Logs by Meal Type (Signed-in users only) */}
+      {currentUser && (loading ? (
         <div className="loading-overlay"><div className="spinner" /></div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
@@ -811,7 +839,7 @@ export default function DietaryLogPage() {
             </div>
           )}
         </div>
-      )}
+      ))}
     </div>
   );
 }
