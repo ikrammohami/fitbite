@@ -245,7 +245,20 @@ export default function HealthProfilePage() {
           setTgLinking(false);
           setTgLinked(true);
           setForm((prev) => ({ ...prev, telegramChatId: data.chatId }));
-          setTestResult('Telegram linked automatically! Meal reminders are now scheduled.');
+          setTestResult('Telegram connected! Meal reminders are now active.');
+          try {
+            const raw = localStorage.getItem(`fitbite_healthProfile_${uid}`);
+            const parsed = raw ? JSON.parse(raw) : {};
+            localStorage.setItem(
+              `fitbite_healthProfile_${uid}`,
+              JSON.stringify({ ...parsed, telegramChatId: data.chatId })
+            );
+          } catch {}
+          setDoc(
+            doc(db, 'healthProfiles', uid),
+            { telegramChatId: data.chatId, updatedAt: serverTimestamp() },
+            { merge: true }
+          ).catch(() => {});
           registerTelegramSchedule({
             uid,
             chatId: data.chatId,
@@ -265,11 +278,30 @@ export default function HealthProfilePage() {
     }, 2000);
   }
 
-  function handleDisconnectTelegram() {
+  async function handleDisconnectTelegram() {
+    if (!window.confirm('Disconnect Telegram? You will stop receiving meal reminders on Telegram until you reconnect.')) {
+      return;
+    }
     setForm((prev) => ({ ...prev, telegramChatId: '' }));
     setTgLinked(false);
-    setTestResult('');
+    setTgLinking(false);
+    setTestResult('Telegram disconnected. Meal reminders are now turned off.');
     if (currentUser?.uid) {
+      try {
+        const raw = localStorage.getItem(`fitbite_healthProfile_${currentUser.uid}`);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          localStorage.setItem(
+            `fitbite_healthProfile_${currentUser.uid}`,
+            JSON.stringify({ ...parsed, telegramChatId: '' })
+          );
+        }
+      } catch {}
+      setDoc(
+        doc(db, 'healthProfiles', currentUser.uid),
+        { telegramChatId: '', updatedAt: serverTimestamp() },
+        { merge: true }
+      ).catch(() => {});
       unregisterTelegramSchedule(currentUser.uid);
     }
   }
@@ -743,6 +775,108 @@ export default function HealthProfilePage() {
             </div>
           </div>
 
+
+          {/* ── Telegram Meal Reminders Card ─────────────────────── */}
+          <div className="card" style={{ marginBottom: '1.5rem' }}>
+            <div className="card-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <Send size={18} color="var(--color-primary)" />
+                <h2 className="card-title" style={{ margin: 0 }}>Telegram Meal Reminders</h2>
+              </div>
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.35rem',
+                  fontSize: '0.75rem',
+                  fontWeight: 600,
+                  padding: '0.25rem 0.65rem',
+                  borderRadius: '999px',
+                  background: form.telegramChatId ? '#ECFDF5' : '#F3F4F6',
+                  color: form.telegramChatId ? '#065F46' : '#4B5563',
+                  border: form.telegramChatId ? '1px solid #A7F3D0' : '1px solid #E5E7EB',
+                }}
+              >
+                <ShieldCheck size={13} />
+                {form.telegramChatId ? 'Connected' : 'Not Connected'}
+              </span>
+            </div>
+
+            {form.telegramChatId ? (
+              <div>
+                <p style={{ fontSize: '0.84rem', color: 'var(--color-text-muted)', margin: '0 0 0.9rem' }}>
+                  Your Telegram is linked for meal-time check-ins and daily summaries.
+                </p>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem', alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={handleTestTelegram}
+                    disabled={testSending}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+                  >
+                    <Send size={14} />
+                    {testSending ? 'Sending...' : 'Send Test Alert'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={handleDisconnectTelegram}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.4rem',
+                      background: '#FEF2F2',
+                      color: '#B91C1C',
+                      border: '1px solid #FECACA',
+                      fontWeight: 600,
+                    }}
+                  >
+                    <X size={14} />
+                    Disconnect Telegram
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div>
+                <p style={{ fontSize: '0.84rem', color: 'var(--color-text-muted)', margin: '0 0 0.9rem' }}>
+                  Connect Telegram to receive meal-time reminders and quick check-ins.
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={handleConnectTelegram}
+                  disabled={tgLinking}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+                >
+                  <Send size={14} />
+                  {tgLinking ? 'Waiting for Telegram Start...' : 'Connect Telegram Bot'}
+                </button>
+              </div>
+            )}
+
+            {testResult && (
+              <div
+                style={{
+                  marginTop: '0.85rem',
+                  fontSize: '0.8rem',
+                  padding: '0.55rem 0.75rem',
+                  borderRadius: '8px',
+                  background: testResult.toLowerCase().includes('failed') || testResult.toLowerCase().includes('timed out')
+                    ? '#FEF2F2'
+                    : '#F0FDF4',
+                  color: testResult.toLowerCase().includes('failed') || testResult.toLowerCase().includes('timed out')
+                    ? '#991B1B'
+                    : '#166534',
+                  border: testResult.toLowerCase().includes('failed') || testResult.toLowerCase().includes('timed out')
+                    ? '1px solid #FECACA'
+                    : '1px solid #BBF7D0',
+                }}
+              >
+                {testResult}
+              </div>
+            )}
+          </div>
 
           <button
             type="submit"
