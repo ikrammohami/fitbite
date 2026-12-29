@@ -25,7 +25,15 @@ const EXTRA_FOOD_PRESETS = [
   { keywords: ['nasi putih', 'white rice', 'rice'], name: 'Nasi Putih (White Rice)', calories: 205, protein: 4.2, carbs: 45, fat: 0.4, category: 'Grain' },
   { keywords: ['banana', 'pisang'], name: 'Banana', calories: 105, protein: 1.3, carbs: 27, fat: 0.4, category: 'Fruit' },
   { keywords: ['oatmeal', 'oats'], name: 'Oatmeal', calories: 160, protein: 5.5, carbs: 27, fat: 3, category: 'Breakfast' },
+  { keywords: ['iced latte', 'ice latte', 'caffe latte', 'latte'], name: 'Iced Latte', calories: 130, protein: 6, carbs: 14, fat: 5, category: 'Beverage' },
+  { keywords: ['cappuccino'], name: 'Cappuccino', calories: 120, protein: 6, carbs: 12, fat: 4.5, category: 'Beverage' },
+  { keywords: ['iced mocha', 'mocha'], name: 'Mocha', calories: 260, protein: 8, carbs: 36, fat: 9, category: 'Beverage' },
+  { keywords: ['matcha latte', 'matcha'], name: 'Matcha Latte', calories: 190, protein: 6, carbs: 28, fat: 5, category: 'Beverage' },
+  { keywords: ['bubble tea', 'boba', 'milk tea'], name: 'Milk Tea / Boba', calories: 320, protein: 3, carbs: 62, fat: 6, category: 'Beverage' },
   { keywords: ['black coffee', 'coffee', 'americano'], name: 'Black Coffee', calories: 5, protein: 0.3, carbs: 0, fat: 0, category: 'Beverage' },
+  { keywords: ['burger', 'cheeseburger'], name: 'Burger', calories: 460, protein: 24, carbs: 38, fat: 23, category: 'Fast Food' },
+  { keywords: ['pizza'], name: 'Pizza (1 slice)', calories: 285, protein: 12, carbs: 36, fat: 10, category: 'Fast Food' },
+  { keywords: ['sandwich'], name: 'Sandwich', calories: 320, protein: 14, carbs: 38, fat: 12, category: 'Light Meal' },
 ];
 
 function inferMealType(text) {
