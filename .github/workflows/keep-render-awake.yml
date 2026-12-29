@@ -2,8 +2,11 @@ name: Keep Render Backend Awake
 
 on:
   schedule:
-    # Ping every 10 minutes so Render Free Tier stays awake for Telegram reminders & button check-ins
-    - cron: '*/10 * * * *'
+    # Ping every 5 minutes so even with GitHub cron jitter, Render Free Tier stays awake 24/7
+    - cron: '*/5 * * * *'
+  push:
+    paths:
+      - '.github/workflows/keep-render-awake.yml'
   workflow_dispatch:
 
 jobs:
