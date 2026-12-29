@@ -1,0 +1,16 @@
+name: Keep Render Backend Awake
+
+on:
+  schedule:
+    # Ping every 10 minutes so Render Free Tier stays awake for Telegram reminders & button check-ins
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping-render:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping FitBite Render Backend
+        run: |
+          curl -fsS --max-time 60 https://fitbite-backend-olz3.onrender.com/api/telegram/status
+          echo ""
