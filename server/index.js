@@ -621,7 +621,7 @@ You will receive real-time bank-style verification alerts when it is time to eat
           await callTelegramApi('editMessageText', {
             chat_id: cq.message.chat.id,
             message_id: cq.message.message_id,
-            text: `${cq.message.text}\n\n<b>Status:</b> ${replyAlert} (${new Date().toLocaleTimeString()})`,
+            text: `${cq.message.text}\n\n<b>Status:</b> ${replyAlert} (${new Date().toLocaleTimeString('en-MY', { timeZone: 'Asia/Kuala_Lumpur', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })} MYT)`,
             parse_mode: 'HTML',
           });
         } catch (e) { }
@@ -867,7 +867,7 @@ async function handleTelegramUpdate(update) {
         await callTelegramApi('editMessageText', {
           chat_id: cq.message.chat.id,
           message_id: cq.message.message_id,
-          text: `${cq.message.text}\n\n━━━━━━━━━━━━━━━━━━━━\n<b>⚡ Verification Status:</b> ${replyAlert}\n<i>Recorded at ${new Date().toLocaleTimeString()}</i>`,
+          text: `${cq.message.text}\n\n━━━━━━━━━━━━━━━━━━━━\n<b>⚡ Verification Status:</b> ${replyAlert}\n<i>Recorded at ${new Date().toLocaleTimeString('en-MY', { timeZone: 'Asia/Kuala_Lumpur', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })} MYT</i>`,
           parse_mode: 'HTML',
         });
       } catch (e) { }
