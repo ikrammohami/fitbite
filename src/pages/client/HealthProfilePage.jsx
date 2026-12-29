@@ -32,7 +32,11 @@ const DIETARY_PREFS = ['Vegan', 'Vegetarian', 'Keto', 'Halal', 'Paleo', 'Low Car
  */
 function buildTodayMealsFromAutoPlan(autoPlan) {
   if (!autoPlan?.days?.length) return {};
-  const todayPlan = autoPlan.days[0];
+  const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const todayName = dayNames[new Date(`${getTodayMYT()}T12:00:00+08:00`).getDay()];
+  const todayPlan =
+    autoPlan.days.find((d) => (d.day || '').toLowerCase() === todayName.toLowerCase()) ||
+    autoPlan.days[0];
   if (!todayPlan?.meals) return {};
   const result = {};
   for (const [mealType, meal] of Object.entries(todayPlan.meals)) {

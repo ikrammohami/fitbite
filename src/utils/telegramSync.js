@@ -103,31 +103,40 @@ export async function syncTelegramActionsToApp(uid) {
       );
 
       if (!alreadyLoggedForAction) {
-        // Look up planned meal from localStorage meal plan or autoPlan if available
+        // Look up today's planned meal from the active weekly plan first (matching actionDate's weekday),
+        // then fall back to manual mealPlan items if needed.
         let planned = null;
         try {
-          const planItems = JSON.parse(localStorage.getItem(`fitbite_mealPlan_${uid}`) || '[]');
           const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-          const todayName = dayNames[new Date().getDay()];
-          planned =
-            planItems.find(
-              (item) =>
-                (item.day || '').toLowerCase() === todayName.toLowerCase() &&
-                (item.mealType || '').toLowerCase() === mealType.toLowerCase()
-            ) ||
-            planItems.find(
-              (item) => (item.mealType || '').toLowerCase() === mealType.toLowerCase()
+          const actionDayIdx = actionDate
+            ? new Date(`${actionDate}T12:00:00+08:00`).getDay()
+            : new Date().getDay();
+          const targetDayName = dayNames[actionDayIdx] || dayNames[new Date().getDay()];
+
+          const autoPlan = JSON.parse(localStorage.getItem(`fitbite_autoPlan_${uid}`) || 'null');
+          const matchedDay =
+            autoPlan?.days?.find(
+              (d) => (d.day || '').toLowerCase() === targetDayName.toLowerCase()
+            ) || autoPlan?.days?.[0];
+          const todayMeals = matchedDay?.meals;
+          if (todayMeals) {
+            const matchedKey = Object.keys(todayMeals).find(
+              (k) => k.toLowerCase() === mealType.toLowerCase()
             );
+            if (matchedKey) planned = todayMeals[matchedKey];
+          }
 
           if (!planned) {
-            const autoPlan = JSON.parse(localStorage.getItem(`fitbite_autoPlan_${uid}`) || 'null');
-            const todayMeals = autoPlan?.days?.[0]?.meals;
-            if (todayMeals) {
-              const matchedKey = Object.keys(todayMeals).find(
-                (k) => k.toLowerCase() === mealType.toLowerCase()
+            const planItems = JSON.parse(localStorage.getItem(`fitbite_mealPlan_${uid}`) || '[]');
+            planned =
+              planItems.find(
+                (item) =>
+                  (item.day || '').toLowerCase() === targetDayName.toLowerCase() &&
+                  (item.mealType || '').toLowerCase() === mealType.toLowerCase()
+              ) ||
+              planItems.find(
+                (item) => (item.mealType || '').toLowerCase() === mealType.toLowerCase()
               );
-              if (matchedKey) planned = todayMeals[matchedKey];
-            }
           }
         } catch {
           planned = null;
