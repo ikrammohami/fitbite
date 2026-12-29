@@ -21,7 +21,7 @@ import path from 'path';
 // Prefer IPv4 globally (prevents ENETUNREACH / "fetch failed" on cloud containers without IPv6)
 try {
   dns.setDefaultResultOrder('ipv4first');
-} catch {}
+} catch { }
 
 dotenv.config({ path: './server/.env' });
 
@@ -29,10 +29,10 @@ const app = express();
 const PORT = process.env.PORT || 3001;
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const MODELS = [
-  'gemini-3.5-flash-lite',
   'gemini-flash-latest',
-  'gemini-3-flash-preview',
-  'gemini-3.1-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
 ];
 
 // In-memory runtime store for Telegram configuration (can also be saved to .env)
@@ -158,7 +158,7 @@ function recordVerifiedMeal(uid, date, mealType, action, multiplier, source) {
 
   // ─── Feature 4: Check for 2+ skips → alert nutritionist ──────────────────
   if (action === 'skipped') {
-    checkAndAlertNutritionist(uid, date).catch(() => {});
+    checkAndAlertNutritionist(uid, date).catch(() => { });
   }
 }
 
@@ -177,10 +177,12 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 // ─────────────────────────────────────────────────────────────────────────────
 // Gemini AI Proxy Helpers
 // ─────────────────────────────────────────────────────────────────────────────
-async function callGemini(prompt) {
+async function callGemini(prompt, perModelTimeoutMs = 12000) {
   let lastError = null;
 
   for (const model of MODELS) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), perModelTimeoutMs);
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`;
       const res = await fetch(url, {
@@ -189,6 +191,7 @@ async function callGemini(prompt) {
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
         }),
+        signal: controller.signal,
       });
 
       if (!res.ok) {
@@ -200,8 +203,10 @@ async function callGemini(prompt) {
       const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
       if (text) return text;
     } catch (err) {
-      lastError = err;
-      console.warn(`Gemini model ${model} attempt failed: ${err.message}. Trying fallback...`);
+      lastError = err.name === 'AbortError' ? new Error(`Model ${model} timed out after ${perModelTimeoutMs}ms`) : err;
+      console.warn(`Gemini model ${model} attempt failed: ${lastError.message}. Trying fallback...`);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -300,9 +305,9 @@ function telegramHttpsJson(urlStr, { method = 'POST', body = null, timeoutMs = 1
         timeout: timeoutMs,
         headers: payload
           ? {
-              'Content-Type': 'application/json',
-              'Content-Length': Buffer.byteLength(payload),
-            }
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(payload),
+          }
           : {},
       },
       (res) => {
@@ -1278,51 +1283,51 @@ async function checkAndAlertNutritionist(uid, date) {
 
 function startMealScheduler() {
   console.log('[Scheduler] Meal reminder scheduler started (checks every 60s, Malaysia time UTC+8).');
-async function runMorningMealPlanSummary() {
-  const today = getTodayStr();
-  for (const user of Object.values(registeredUsers)) {
-    if (!user?.chatId || !user?.todayMeals || Object.keys(user.todayMeals).length === 0) continue;
-    const key = `morningPlan:${user.uid}:${today}`;
-    if (sentToday.has(key)) continue;
+  async function runMorningMealPlanSummary() {
+    const today = getTodayStr();
+    for (const user of Object.values(registeredUsers)) {
+      if (!user?.chatId || !user?.todayMeals || Object.keys(user.todayMeals).length === 0) continue;
+      const key = `morningPlan:${user.uid}:${today}`;
+      if (sentToday.has(key)) continue;
 
-    const lines = [
-      `☀️ *Good Morning ${user.name || 'there'}!*`,
-      `Here is your planned menu for today:`,
-      '',
-    ];
-    for (const slot of ['Breakfast', 'Lunch', 'Snack', 'Dinner']) {
-      const m = user.todayMeals[slot];
-      if (m?.name) {
-        lines.push(`• *${slot}:* ${m.name} (${m.calories || 0} kcal)`);
+      const lines = [
+        `☀️ *Good Morning ${user.name || 'there'}!*`,
+        `Here is your planned menu for today:`,
+        '',
+      ];
+      for (const slot of ['Breakfast', 'Lunch', 'Snack', 'Dinner']) {
+        const m = user.todayMeals[slot];
+        if (m?.name) {
+          lines.push(`• *${slot}:* ${m.name} (${m.calories || 0} kcal)`);
+        }
+      }
+      try {
+        await callTelegramApi('sendMessage', {
+          chat_id: String(user.chatId),
+          text: lines.join('\n'),
+          parse_mode: 'Markdown',
+        });
+        sentToday.add(key);
+      } catch (e) {
+        console.warn(`[MorningPlan] Failed for uid=${user.uid}:`, e.message);
       }
     }
-    try {
-      await callTelegramApi('sendMessage', {
-        chat_id: String(user.chatId),
-        text: lines.join('\n'),
-        parse_mode: 'Markdown',
-      });
-      sentToday.add(key);
-    } catch (e) {
-      console.warn(`[MorningPlan] Failed for uid=${user.uid}:`, e.message);
-    }
   }
-}
 
   // Run immediately in case server started at a meal minute
-  runMealScheduler().catch(() => {});
+  runMealScheduler().catch(() => { });
   setInterval(() => {
-    runMealScheduler().catch(() => {});
+    runMealScheduler().catch(() => { });
 
     // ─── Morning daily meal plan summary at 07:00 MYT ──────────────────────
     const nowHHMM = getMyTHHMM();
     if (nowHHMM === '07:00') {
-      runMorningMealPlanSummary().catch(() => {});
+      runMorningMealPlanSummary().catch(() => { });
     }
 
     // ─── Feature 3: Nightly summary at 21:00 MYT ───────────────────────────
     if (nowHHMM === '21:00') {
-      runNightlySummary().catch(() => {});
+      runNightlySummary().catch(() => { });
     }
   }, 60 * 1000);
 }
