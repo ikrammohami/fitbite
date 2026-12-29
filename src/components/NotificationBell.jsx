@@ -9,6 +9,7 @@ import {
   doc,
 } from 'firebase/firestore';
 import { useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { db } from '../firebase';
 import { getActiveMealWindow, getTodayMYT, isMealVerifiedToday } from '../utils/mealSchedule';
@@ -24,8 +25,64 @@ function timeAgo(ts) {
   return `${Math.floor(diff / 86400)}d ago`;
 }
 
+function getNotificationTarget(notif, role) {
+  if (notif?.link) return notif.link;
+  if (notif?.path) return notif.path;
+
+  const type = (notif?.type || '').toLowerCase();
+  const text = `${notif?.title || ''} ${notif?.message || ''}`.toLowerCase();
+
+  if (role === 'admin') {
+    if (type.includes('report') || text.includes('report') || text.includes('analysis')) {
+      return '/admin/reports';
+    }
+    return '/admin';
+  }
+
+  if (role === 'nutritionist') {
+    if (notif?.clientId) return `/clients/${notif.clientId}`;
+    if (type.includes('food') || text.includes('verify food') || text.includes('food database')) {
+      return '/foods';
+    }
+    return '/nutritionist';
+  }
+
+  // Client routes
+  if (
+    type === 'weekly_reassessment' ||
+    type === 'meal_checkin' ||
+    type.includes('meal') ||
+    type.includes('plan') ||
+    text.includes('meal plan') ||
+    text.includes('meal check-in') ||
+    text.includes('weekly health') ||
+    text.includes('planner')
+  ) {
+    return '/meal-plan';
+  }
+
+  if (type.includes('profile') || text.includes('health profile') || text.includes('profile') || text.includes('bmi')) {
+    return '/health-profile';
+  }
+
+  if (type.includes('log') || type.includes('dietary') || text.includes('dietary log') || text.includes('food log')) {
+    return '/dietary-log';
+  }
+
+  if (type.includes('recommend') || text.includes('recommend')) {
+    return '/recommendations';
+  }
+
+  if (type.includes('food') || text.includes('food database')) {
+    return '/food-database';
+  }
+
+  return '/dashboard';
+}
+
 export default function NotificationBell() {
   const { currentUser, userProfile } = useAuth();
+  const navigate = useNavigate();
   const role = userProfile?.role || 'client';
   const [notifs, setNotifs] = useState([]);
   const [open, setOpen] = useState(false);
@@ -176,6 +233,15 @@ export default function NotificationBell() {
     }
   }
 
+  async function handleNotificationClick(notif) {
+    await markRead(notif);
+    setOpen(false);
+    const target = getNotificationTarget(notif, role);
+    if (target) {
+      navigate(target);
+    }
+  }
+
   async function markAllRead() {
     const updated = notifs.map(n => ({ ...n, read: true }));
     setNotifs(updated);
@@ -226,11 +292,23 @@ export default function NotificationBell() {
               <div
                 key={n.id}
                 className={`notif-item${!n.read ? ' unread' : ''}`}
-                onClick={() => markRead(n)}
+                onClick={() => handleNotificationClick(n)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    handleNotificationClick(n);
+                  }
+                }}
+                style={{ cursor: 'pointer' }}
               >
                 <div className="notif-title">{n.title}</div>
                 <div className="notif-body">{n.message}</div>
-                <div className="notif-time">{timeAgo(n.createdAt)}</div>
+                <div className="notif-time" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span>{timeAgo(n.createdAt)}</span>
+                  <span style={{ color: 'var(--color-primary)', fontWeight: 600 }}>Open →</span>
+                </div>
               </div>
             ))
           )}
